@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import db, journal
-from .auth import Actor, get_actor, require_human
+from .auth import Actor, get_actor, require_board_admin
 from .errors import KNOWN_FIELDS, not_found
 
 LABELS = {
@@ -56,9 +56,9 @@ def read_template(key: str, _actor: Actor = Depends(get_actor), conn=Depends(db.
     return out
 
 
-@router.put("/api/templates/{key}", summary="Изменить каркас — новая версия (только владелец)")
+@router.put("/api/templates/{key}", summary="Изменить каркас — новая версия (администратор доски)")
 def save_template(key: str, body: TemplateIn, actor: Actor = Depends(get_actor), conn=Depends(db.get_db)) -> dict:
-    require_human(actor, "Менять каркасы и инструкции")
+    require_board_admin(actor, "Менять каркасы и инструкции")
     with db.tx(conn):
         row = current(conn, key)
         if body.body.strip() != row["body"].strip():

@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError
 
 from . import db, journal, media, prompt_history
 from .approved import rollback_approved, sync_approved
-from .auth import Actor, get_actor, require_human
+from .auth import Actor, get_actor, require_board_admin, require_human
 from .config import settings
 from .errors import KNOWN_FIELDS, ApiError, describe_validation_errors, invalid_request
 from .fields import format_tc, normalize_code, normalize_qa, normalize_type, parse_tc
@@ -401,10 +401,10 @@ def _run_batch(conn, actor: Actor, project_id: int, batch: ShotBatch, cleaned: l
     return result
 
 
-@router.put("/api/projects/{project_id}/order", summary="Новый порядок шотов (только владелец)")
+@router.put("/api/projects/{project_id}/order", summary="Новый порядок шотов (администратор доски)")
 def reorder_shots(project_id: int, body: OrderIn, actor: Actor = Depends(get_actor),
                   conn=Depends(db.get_db)) -> dict:
-    require_human(actor, "Менять порядок шотов",
+    require_board_admin(actor, "Менять порядок шотов",
                   "Порядок меняет владелец перетаскиванием строк. Новый шот можно вставить на место: "
                   "POST /api/projects/{id}/shots с полем position.")
     with db.tx(conn):
@@ -608,6 +608,8 @@ def _insert_comment(conn, actor: Actor, row, kind: str, text: str | None, qa: di
 @router.post("/api/shots/{shot_id}/comments", status_code=201, summary="Оставить комментарий или отчёт QA")
 def add_comment(shot_id: int, body: CommentIn, actor: Actor = Depends(get_actor), conn=Depends(db.get_db)) -> dict:
     text = (body.text or "").strip() or None
+    if actor.role == "comment" and body.qa is not None:
+        raise ApiError(403, "agent_permission_denied", "Для отчёта QA нужен уровень generate.", required="generate")
     qa = normalize_qa(body.qa) if body.qa is not None else None
     if not text and not qa:
         raise ApiError(400, "empty_comment", "Комментарий пуст.",

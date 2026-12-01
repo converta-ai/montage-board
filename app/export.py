@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import Response
 
 from . import db, journal
-from .auth import Actor, get_actor, require_human
+from .auth import Actor, get_actor, require_board_admin
 from .errors import ApiError
 from .fields import SHOT_TYPES, format_tc
 from .repo import SHOT_SELECT, get_project, load_files, project_dir
@@ -170,7 +170,7 @@ def export_table_csv(project_id: int, _actor: Actor = Depends(get_actor), conn=D
 @router.post("/api/projects/{project_id}/export/save",
              summary="Сохранить таблицу и список для монтажа в папку export\\ проекта (только владелец)")
 def export_save(project_id: int, actor: Actor = Depends(get_actor), conn=Depends(db.get_db)) -> dict:
-    require_human(actor, "Сохранять экспорт в папку проекта")
+    require_board_admin(actor, "Сохранять экспорт в папку проекта")
     out_dir = project_dir(get_project(conn, project_id)) / "export"
     out_dir.mkdir(parents=True, exist_ok=True)
     written = []

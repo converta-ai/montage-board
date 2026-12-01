@@ -96,8 +96,8 @@ MONTAGE_ROOT/
 | Feature | Turn on with |
 |---|---|
 | Thumbnails, posters, clip metadata | ffmpeg + ffprobe in `PATH` or `FFMPEG=` |
-| Prompt generation on the board | `LITELLM_URL`, `LLM_MODEL` + key file via `LoadCredential=litellm_key:` or `LITELLM_API_KEY_FILE` |
-| "Rewrite with AI" button | `PROMPT_EDIT_WEBHOOK_URL` + `N8N_PROMPT_EDIT_SECRET_FILE` (any webhook with the documented reply) |
+| Prompt generation and "Rewrite with AI" | an AI provider: the built-in LiteLLM gateway (`LITELLM_URL`, `LLM_MODEL`, key file via `LoadCredential=litellm_key:` or `LITELLM_API_KEY_FILE`) or any OpenAI-compatible endpoint in `AI_PROVIDER_CONFIG`; routes per process (`AI_DEFAULT_ROUTING`, `AI_PROMPT_MODEL`) are then edited in **Settings** |
+| Agent access levels | `AGENT_ROLES` — read / comment / generate / admin per agent key; every agent request is audited |
 | UI through Cloudflare Tunnel | `TUNNEL_PORT`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ACCESS_ALLOWED_EMAILS` |
 
 Features that are not configured are hidden, not shown as dead buttons.

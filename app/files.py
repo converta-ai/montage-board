@@ -13,6 +13,7 @@ import re
 import shutil
 import socket
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 from urllib.parse import unquote, urlparse
@@ -26,7 +27,7 @@ from starlette.datastructures import UploadFile
 
 from . import db, journal, media, plans
 from .approved import sync_approved
-from .auth import Actor, get_actor, require_human
+from .auth import Actor, get_actor, require_board_admin, require_human
 from .config import settings
 from .errors import KNOWN_FIELDS, ApiError, describe_validation_errors, invalid_request, not_found
 from .repo import (
@@ -182,7 +183,8 @@ def note_first_change(conn, shot, new_first_id: int | None) -> None:
 
 
 def _commit_file(shot_id: int, kind: str, part: Path, original_name: str | None, source_url: str | None,
-                 content_type: str | None, actor: Actor, *, chain_clip_id: int | None = None) -> dict:
+                 content_type: str | None, actor: Actor, *, chain_clip_id: int | None = None,
+                 snapshot: dict | None = None, on_saved: Callable | None = None) -> dict:
     ext = pick_ext(kind, original_name, content_type)
     size = part.stat().st_size
     if size == 0:
@@ -190,6 +192,7 @@ def _commit_file(shot_id: int, kind: str, part: Path, original_name: str | None,
     info = media.probe(part, kind)  # до транзакции: ffprobe может думать секунду
 
     conn = db.connect()
+    written = None
     try:
         with db.tx(conn):
             shot = get_shot(conn, shot_id)
@@ -207,6 +210,7 @@ def _commit_file(shot_id: int, kind: str, part: Path, original_name: str | None,
                     break
                 version += 1
             os.replace(part, proj / rel)
+            written = proj / rel
 
             ts = db.now()
             cur = conn.execute(
@@ -216,26 +220,31 @@ def _commit_file(shot_id: int, kind: str, part: Path, original_name: str | None,
                 (shot_id, kind, version, rel, original_name, source_url, size,
                  json.dumps(info) if info else ("{}" if settings.ffprobe else None),
                  # из какого первого кадра сделан последний кадр или видео — чтобы заметить, что он устарел
-                 shot["first_frame_id"] if kind != "first_frame" else None,
+                 (shot if snapshot is None else snapshot)["first_frame_id"] if kind != "first_frame" else None,
                  # видео сделано и по последнему кадру — только в режиме «первый + последний»
-                 shot["last_frame_id"] if kind == "clip" and plans.active_video_stage(
+                 (shot if snapshot is None else snapshot)["last_frame_id"] if kind == "clip" and plans.active_video_stage(
                      plans.current_plan(conn, shot_id)) == "video_fl" else None,
                  chain_clip_id, ts, actor.name),
             )
             file_id = cur.lastrowid
             col = FILE_COLS[kind]
-            if kind == "first_frame":
+            current = snapshot is None or all(shot[field] == value for field, value in snapshot.items())
+            if current and kind == "first_frame":
                 note_first_change(conn, shot, file_id)
             previous = conn.execute("SELECT path FROM files WHERE id = ?", (shot[col],)).fetchone() if shot[col] else None
-            conn.execute(f"UPDATE shots SET {col} = ?, updated_at = ?, updated_by = ? WHERE id = ?",
-                         (file_id, ts, actor.name, shot_id))
+            if current:
+                conn.execute(f"UPDATE shots SET {col} = ?, updated_at = ?, updated_by = ? WHERE id = ?",
+                             (file_id, ts, actor.name, shot_id))
             journal.log(conn, actor, "file", project_id=shot["project_id"], shot_id=shot_id, field=kind,
                         old=previous["path"] if previous else None, new={"version": version, "path": rel})
-            if kind == "clip" and shot["status"] == "accepted":
+            if on_saved:
+                on_saved(conn, file_id, current)
+            if current and kind == "clip" and shot["status"] == "accepted":
                 sync_approved(conn, shot["project_id"])
 
+        written = None  # Транзакция и файл уже сохранены.
         row = conn.execute("SELECT * FROM files WHERE id = ?", (file_id,)).fetchone()
-        out = file_out(row, proj, current=True, shot=get_shot(conn, shot_id), chain=chain_sources(conn, [row]))
+        out = file_out(row, proj, current=current, shot=get_shot(conn, shot_id), chain=chain_sources(conn, [row]))
         out["shot_id"] = shot_id
         out["warnings"] = media.warnings(info, kind, shot, project)
         disk = disk_status(proj, settings.disk_warn_gb)
@@ -246,6 +255,8 @@ def _commit_file(shot_id: int, kind: str, part: Path, original_name: str | None,
         media.make_thumb(file_id, proj / rel, kind, "s", (info or {}).get("duration"))
         return out
     finally:
+        if written is not None:
+            written.unlink(missing_ok=True)
         conn.close()
 
 
@@ -568,9 +579,9 @@ def get_thumb(file_id: int, size: Literal["s", "m"] = "s", actor: Actor = Depend
                    "Проверьте, что файл открывается в плеере, и загрузите его заново.")
 
 
-@router.post("/api/files/{file_id}/make-current", summary="Сделать версию текущей (только владелец)")
+@router.post("/api/files/{file_id}/make-current", summary="Сделать версию текущей (администратор доски)")
 def make_current(file_id: int, actor: Actor = Depends(get_actor), conn=Depends(db.get_db)) -> dict:
-    require_human(actor, "Выбрать текущую версию файла")
+    require_board_admin(actor, "Выбрать текущую версию файла")
     with db.tx(conn):
         row = _file_with_shot(conn, file_id)
         if row["deleted_at"]:

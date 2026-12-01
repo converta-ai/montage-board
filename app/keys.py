@@ -19,6 +19,7 @@ import secrets
 import stat
 import sys
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import mkstemp
 
@@ -29,24 +30,38 @@ from .config import settings
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
 KEY_PREFIX = "mbk_"
 RESERVED_NAMES = {"system", "admin", "human"}
+ROLES = ("read", "comment", "generate", "admin")
+LEGACY_ROLE = "generate-legacy"
+
+
+@dataclass(frozen=True)
+class Credential:
+    key: str
+    role: str
+    legacy: bool
 
 
 def set_env_value(env_file: Path, name: str, value: str) -> None:
-    """Заменяет (или добавляет) строку NAME=value в .env, остальное не трогает."""
+    set_env_values(env_file, {name: value})
+
+
+def set_env_values(env_file: Path, values: dict[str, str]) -> None:
+    """Обновляет несколько переменных одной атомарной заменой файла .env."""
     try:
         with env_file.open(encoding="utf-8") as current:
             mode = stat.S_IMODE(os.fstat(current.fileno()).st_mode)
             lines = current.read().splitlines()
     except FileNotFoundError:
         mode, lines = 0o600, []
-    pattern = re.compile(rf"^\s*{re.escape(name)}\s*=")
-    new_line = f"{name}={value}"
-    for i, line in enumerate(lines):
-        if pattern.match(line):
-            lines[i] = new_line
-            break
-    else:
-        lines.append(new_line)
+    for name, value in values.items():
+        pattern = re.compile(rf"^\s*{re.escape(name)}\s*=")
+        new_line = f"{name}={value}"
+        for i, line in enumerate(lines):
+            if pattern.match(line):
+                lines[i] = new_line
+                break
+        else:
+            lines.append(new_line)
     fd, temp_name = mkstemp(dir=env_file.parent, prefix=f"{env_file.name}.")
     tmp = Path(temp_name)
     try:
@@ -75,58 +90,96 @@ class AgentKeys:
     def __init__(self, env_file: Path):
         self.env_file = env_file
         self._lock = threading.Lock()
-        self._mtime: int | None = None
+        self._stamp: tuple[int, int, int] | None = None
         self._keys: dict[str, str] = {}
+        self._roles: dict[str, str] = {}
 
     def _reload(self) -> None:
         try:
-            mtime = self.env_file.stat().st_mtime_ns
+            status = self.env_file.stat()
+            stamp = (status.st_ino, status.st_mtime_ns, status.st_size)
         except FileNotFoundError:
-            mtime = None
-        if mtime is not None and mtime == self._mtime:
+            stamp = None
+        if stamp is not None and stamp == self._stamp:
             return
-        raw = dotenv_values(self.env_file).get("AGENT_KEYS") if mtime is not None else ""
-        self._keys = parse_keys(raw or "")
-        self._mtime = mtime
+        values = dotenv_values(self.env_file, interpolate=False) if stamp is not None else {}
+        self._keys = parse_keys(values.get("AGENT_KEYS") or "")
+        self._roles = parse_keys(values.get("AGENT_ROLES") or "")
+        self._stamp = stamp
 
-    def all(self) -> dict[str, str]:
+    def _write(self, keys: dict[str, str], roles: dict[str, str]) -> None:
+        set_env_values(self.env_file, {
+            "AGENT_KEYS": ";".join(f"{n}:{k}" for n, k in keys.items()),
+            "AGENT_ROLES": ";".join(f"{n}:{role}" for n, role in roles.items()),
+        })
+        self._stamp = None
+
+    def entries(self) -> dict[str, Credential]:
         with self._lock:
             self._reload()
-            return dict(self._keys)
+            entries = {}
+            for name, key in self._keys.items():
+                role = self._roles.get(name, LEGACY_ROLE)
+                legacy = role == LEGACY_ROLE
+                access = "generate" if legacy else (role if role in ROLES else "read")
+                entries[name] = Credential(key, access, legacy)
+            return entries
 
-    def lookup(self, key: str) -> str | None:
-        """Имя агента по ключу или None. Сравнение за постоянное время."""
+    def all(self) -> dict[str, str]:
+        return {name: entry.key for name, entry in self.entries().items()}
+
+    def authenticate(self, key: str) -> tuple[str, Credential] | None:
         found = None
-        for name, known in self.all().items():
-            if hmac.compare_digest(known.encode(), key.encode()):
-                found = name
+        for name, entry in self.entries().items():
+            if hmac.compare_digest(entry.key.encode(), key.encode()):
+                found = (name, entry)
         return found
 
-    def create(self, name: str) -> str:
+    def lookup(self, key: str) -> str | None:
+        found = self.authenticate(key)
+        return found[0] if found else None
+
+    def adopt_legacy(self) -> list[str]:
+        """Явно записывает уровень имеющихся ключей, оставляя прежние операции доступными."""
+        with self._lock:
+            self._reload()
+            missing = sorted(self._keys.keys() - self._roles.keys())
+            if missing:
+                self._write(self._keys, {**self._roles, **dict.fromkeys(missing, LEGACY_ROLE)})
+            return missing
+
+    def create(self, name: str, role: str | None = None) -> str:
         name = name.strip().lower()
         if not NAME_RE.match(name) or name in RESERVED_NAMES:
-            raise ValueError(
-                "Имя агента: латиница в нижнем регистре, цифры и «-», от 2 до 32 знаков "
-                "(например claude-code, grokbot)."
-            )
+            raise ValueError("Имя агента: латиница в нижнем регистре, цифры и «-», от 2 до 32 знаков.")
+        if role is not None and role not in ROLES:
+            raise ValueError("Неизвестный уровень доступа.")
         with self._lock:
             self._reload()
             if name in self._keys:
                 raise ValueError(f"Агент «{name}» уже есть. Отзовите старый ключ, чтобы выдать новый.")
             key = KEY_PREFIX + secrets.token_urlsafe(24)
-            keys = {**self._keys, name: key}
-            set_env_value(self.env_file, "AGENT_KEYS", ";".join(f"{n}:{k}" for n, k in keys.items()))
-            self._mtime = None
+            self._write({**self._keys, name: key}, {**self._roles, name: role or LEGACY_ROLE})
             return key
+
+    def set_role(self, name: str, role: str) -> bool:
+        if role not in ROLES:
+            raise ValueError("Неизвестный уровень доступа.")
+        with self._lock:
+            self._reload()
+            if name not in self._keys:
+                return False
+            if self._roles.get(name) != role:
+                self._write(self._keys, {**self._roles, name: role})
+            return True
 
     def revoke(self, name: str) -> bool:
         with self._lock:
             self._reload()
             if name not in self._keys:
                 return False
-            keys = {n: k for n, k in self._keys.items() if n != name}
-            set_env_value(self.env_file, "AGENT_KEYS", ";".join(f"{n}:{k}" for n, k in keys.items()))
-            self._mtime = None
+            self._write({n: k for n, k in self._keys.items() if n != name},
+                        {n: role for n, role in self._roles.items() if n != name})
             return True
 
 
@@ -134,21 +187,21 @@ agent_keys = AgentKeys(settings.env_file)
 
 
 def _cli(argv: list[str]) -> int:
-    usage = "Использование: python -m app.keys list | create <имя> | revoke <имя>"
+    usage = "Использование: python -m app.keys list | create <имя> [read|comment|generate|admin] | revoke <имя>"
     if not argv:
         print(usage)
         return 1
     cmd, args = argv[0], argv[1:]
     if cmd == "list":
-        keys = agent_keys.all()
+        keys = agent_keys.entries()
         if not keys:
             print("Ключей пока нет.")
-        for name, key in keys.items():
-            print(f"{name:20} {mask(key)}")
+        for name, entry in keys.items():
+            print(f"{name:20} {mask(entry.key):15} {entry.role}" + (" (ранее выдан)" if entry.legacy else ""))
         return 0
-    if cmd == "create" and len(args) == 1:
+    if cmd == "create" and len(args) in (1, 2):
         try:
-            key = agent_keys.create(args[0])
+            key = agent_keys.create(args[0], args[1] if len(args) == 2 else "read")
         except ValueError as e:
             print(e, file=sys.stderr)
             return 1

@@ -16,7 +16,7 @@ from typing import Iterator
 from . import events
 from .config import settings
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 18
 
 # Изменения схемы для уже созданной базы: номер версии → SQL.
 MIGRATIONS = {
@@ -47,7 +47,14 @@ MIGRATIONS = {
     12: lambda conn: _migrate_prompt_edits(conn),
     13: lambda conn: _add_column(conn, "files", "trash_batch", "TEXT"),
     14: lambda conn: _add_column(conn, "projects", "timestamps_file", "TEXT"),
+    16: lambda conn: _migrate_ai_prompt(conn),
 }
+
+
+def _migrate_ai_prompt(conn: sqlite3.Connection) -> None:
+    from .ai_settings import migrate_prompt_default
+
+    migrate_prompt_default(conn)
 
 
 def _add_column(conn: sqlite3.Connection, table: str, column: str, decl: str) -> None:
@@ -256,6 +263,58 @@ CREATE TABLE IF NOT EXISTS journal (
 CREATE INDEX IF NOT EXISTS journal_project ON journal(project_id, id);
 CREATE INDEX IF NOT EXISTS journal_shot ON journal(shot_id, id);
 
+CREATE TABLE IF NOT EXISTS regenerations (
+    id           INTEGER PRIMARY KEY,
+    shot_id      INTEGER NOT NULL REFERENCES shots(id),
+    process      TEXT NOT NULL,
+    target       TEXT NOT NULL,
+    edit_request TEXT NOT NULL,
+    status       TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed')),
+    actor        TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    expires_at   TEXT NOT NULL,
+    started_at   TEXT,
+    finished_at  TEXT,
+    result_id    INTEGER,
+    is_current   INTEGER,
+    model        TEXT,
+    cost_usd     REAL,
+    error        TEXT
+);
+CREATE INDEX IF NOT EXISTS regenerations_shot ON regenerations(shot_id, id);
+CREATE UNIQUE INDEX IF NOT EXISTS regeneration_running ON regenerations(shot_id, process, target)
+    WHERE status IN ('queued', 'running');
+
+CREATE TABLE IF NOT EXISTS transcript_versions (
+    id           INTEGER PRIMARY KEY,
+    shot_id      INTEGER NOT NULL REFERENCES shots(id),
+    version      INTEGER NOT NULL,
+    text         TEXT NOT NULL,
+    is_current   INTEGER NOT NULL DEFAULT 0,
+    created_at   TEXT NOT NULL,
+    created_by   TEXT NOT NULL,
+    UNIQUE (shot_id, version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS transcripts_current ON transcript_versions(shot_id) WHERE is_current = 1;
+
+CREATE TABLE IF NOT EXISTS ai_settings (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    routing TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_audit (
+    id        INTEGER PRIMARY KEY,
+    ts        TEXT NOT NULL,
+    actor     TEXT NOT NULL,
+    role      TEXT NOT NULL,
+    action    TEXT NOT NULL,
+    target    TEXT NOT NULL,
+    status    INTEGER NOT NULL,
+    resources TEXT NOT NULL,
+    outcome   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_audit_actor ON agent_audit(actor, id);
+
 CREATE TABLE IF NOT EXISTS agent_activity (
     name         TEXT PRIMARY KEY,
     last_seen_at TEXT NOT NULL
@@ -409,6 +468,9 @@ def apply_schema(conn: sqlite3.Connection) -> None:
     if version == 0:
         from .seeds import seed
         seed(conn, now())
+    from .ai_settings import seed as seed_ai_settings
+
+    seed_ai_settings(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 

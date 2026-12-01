@@ -7,6 +7,13 @@
     { code: "first_frame", label: "Первый кадр", accept: "image/*", picker: "image" },
     { code: "last_frame", label: "Последний кадр", accept: "image/*", picker: "image" },
   ];
+  const GENERATION_TARGETS = [
+    { process: "image", target: "first_frame", label: "Первый кадр" },
+    { process: "image", target: "last_frame", label: "Последний кадр" },
+    { process: "video", target: "clip", label: "Видео" },
+    { process: "transcribe", target: "audio", label: "Расшифровка" },
+  ];
+  const JOB_STATUS = { queued: "В очереди", running: "Выполняется", succeeded: "Готово", failed: "Ошибка" };
   const TEXT_FIELDS = [
     { key: "scene", label: "Сцена" },
     { key: "voiceover_text", label: "Озвучка", multiline: true },
@@ -46,6 +53,9 @@
       planPulse: 0, plan: null, chaining: false,
       detail: null, journal: [], preview: {}, comment: "", posting: false, picker: null,
       kinds: KINDS, textFields: TEXT_FIELDS,
+      jobs: [], transcripts: [], availableAI: {}, audioAvailable: false,
+      generationTarget: "", generationEdit: "", generationSending: false,
+      jobStatus: JOB_STATUS,
     }),
     computed: {
       // Меняется при любой правке шота — панель перечитывает версии, комментарии и журнал.
@@ -53,6 +63,16 @@
         const s = this.shot;
         return [s.id, s.updated_at, s.status, s.version, s.first_frame && s.first_frame.id,
           s.last_frame && s.last_frame.id, s.clip && s.clip.id, s.qa && JSON.stringify(s.qa), this.pulse].join("|");
+      },
+      generationTargets() {
+        return GENERATION_TARGETS.filter((item) => this.availableAI[item.process]
+          && (item.process !== "transcribe" || this.audioAvailable));
+      },
+      generationChoice() {
+        return this.generationTargets.find((item) => item.target === this.generationTarget);
+      },
+      generationActive() {
+        return this.jobs.some((item) => item.target === this.generationTarget && ["queued", "running"].includes(item.status));
       },
       changedText() {
         const s = this.shot;
@@ -102,10 +122,16 @@
         this.plan = null;
         this.preview = {};
         this.comment = "";
+        this.jobs = [];
+        this.transcripts = [];
+        this.generationTarget = "";
+        this.generationEdit = "";
+        this.loadGeneration();
       },
     },
     mounted() {
       this.load();
+      this.loadGeneration();
       this._keys = (e) => {
         if (e.key !== "Escape" || e.defaultPrevented || document.querySelector(".modal-backdrop")) return;
         if (e.target.closest && e.target.closest("input, textarea, select")) return;
@@ -114,9 +140,69 @@
       document.addEventListener("keydown", this._keys);
     },
     unmounted() {
+      this._generationClosed = true;
+      clearTimeout(this._generationTimer);
       document.removeEventListener("keydown", this._keys);
     },
     methods: {
+      async loadGeneration() {
+        clearTimeout(this._generationTimer);
+        const id = this.shot.id;
+        const request = this._generationRequest = {};
+        const api = `/api/shots/${id}`;
+        try {
+          const [jobs, versions] = await Promise.all([MB.get(api + "/regenerations"), MB.get(api + "/transcripts")]);
+          if (this._generationClosed || this.shot.id !== id || this._generationRequest !== request) return;
+          const previous = this.jobs;
+          this.jobs = jobs.items;
+          this.availableAI = jobs.available;
+          this.audioAvailable = jobs.has_audio;
+          this.transcripts = versions.items;
+          if (!this.generationChoice) this.generationTarget = this.generationTargets[0]?.target || "";
+          if (jobs.items.some((job) => ["queued", "running"].includes(job.status))) {
+            this._generationTimer = setTimeout(() => this.loadGeneration(), 1200);
+          }
+          if (previous.some((job) => ["queued", "running"].includes(job.status)
+              && jobs.items.find((item) => item.id === job.id)?.status === "succeeded")) {
+            this.$emit("refresh");
+            this.load();
+          }
+        } catch (e) {
+          if (!this._generationClosed && this.shot.id === id && this._generationRequest === request) MB.showError(e);
+        }
+      },
+      async regenerate() {
+        const choice = this.generationChoice;
+        const id = this.shot.id;
+        if (!choice || !this.generationEdit.trim() || this.generationActive || this.generationSending) return;
+        this.generationSending = true;
+        try {
+          await MB.post(`/api/shots/${id}/regenerations`, {
+            process: choice.process, target: choice.target, edit_request: this.generationEdit.trim(),
+          });
+          if (this.shot.id === id) {
+            this.generationEdit = "";
+            await this.loadGeneration();
+            this.$emit("refresh");
+            this.load();
+          }
+        } catch (e) {
+          if (this.shot.id === id) MB.showError(e);
+        } finally {
+          this.generationSending = false;
+        }
+      },
+      async restoreTranscript(version) {
+        try {
+          await MB.post(`/api/transcripts/${version.id}/make-current`);
+          await this.loadGeneration();
+        } catch (e) {
+          MB.showError(e);
+        }
+      },
+      generationLabel(job) {
+        return GENERATION_TARGETS.find((item) => item.target === job.target)?.label || "Промт";
+      },
       async load() {
         const id = this.shot.id;
         try {
@@ -322,6 +408,37 @@
             <button class="btn btn--ghost btn--sm" @click="copy(shot.approved_path, 'Путь к файлу скопирован')">Копировать путь</button>
           </p>
           <p v-if="shot.claimed_by" class="spanel__note">🔒 В работе у {{ shot.claimed_by }} до {{ claimUntil }}</p>
+
+          <section v-if="generationTargets.length || jobs.length || transcripts.length" class="spanel__media">
+            <h3>Перегенерация с правками</h3>
+            <form v-if="generationTargets.length" class="stack" @submit.prevent="regenerate">
+              <label class="row wrap">Результат
+                <select class="input" v-model="generationTarget">
+                  <option v-for="item in generationTargets" :key="item.target" :value="item.target">{{ item.label }}</option>
+                </select>
+              </label>
+              <label>Что поправить
+                <textarea class="textarea" v-model="generationEdit" maxlength="4000" rows="2"></textarea>
+              </label>
+              <div><button class="btn btn--primary btn--sm" type="submit"
+                   :disabled="generationSending || generationActive || !generationEdit.trim()">Перегенерировать</button></div>
+            </form>
+            <ul v-if="jobs.length" class="generation-jobs" aria-live="polite">
+              <li v-for="job in jobs.slice(0, 6)" :key="job.id">
+                <strong>{{ generationLabel(job) }} · {{ jobStatus[job.status] }}</strong>
+                <span v-if="job.status === 'succeeded' && !job.is_current" class="dim"> · результат в истории</span>
+                <span v-if="job.error" class="dim"> · {{ job.error }}</span>
+              </li>
+            </ul>
+            <details v-if="transcripts.length">
+              <summary>Расшифровка · версий {{ transcripts.length }}</summary>
+              <article v-for="version in transcripts" :key="version.id" class="generation-transcript">
+                <strong>v{{ version.version }}{{ version.is_current ? ' · текущая' : '' }}</strong>
+                <p>{{ version.text }}</p>
+                <button v-if="!version.is_current" class="btn btn--sm" @click="restoreTranscript(version)">Сделать текущей</button>
+              </article>
+            </details>
+          </section>
 
           <section v-for="k in kinds" :key="k.code" class="spanel__media" :class="'spanel__media--' + k.code"
                    v-drop="files => $emit('upload', files, k.code)">

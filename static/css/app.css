@@ -1094,3 +1094,10 @@ textarea.input--cell { height: auto; min-height: 44px; min-width: 150px; padding
   list-style: none;
   font-family: var(--mono);
 }
+
+
+.generation-jobs { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 6px; }
+.generation-transcript { margin-top: 12px; }
+.generation-transcript p { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.agent-audit-list { overflow-x: auto; }

@@ -20,6 +20,9 @@ os.environ.update({
     "CLAIM_MINUTES": "30",
     "MAX_UPLOAD_MB": "5",
     "APPROVED_MODE": "hardlink",
+    "AI_PROMPT_MODEL": "",  # Тесты исходной модели проверяют запасной маршрут.
+    "AI_PROVIDER_CONFIG": "{}",
+    "AI_DEFAULT_ROUTING": "{}",
 })
 
 import pytest  # noqa: E402

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import db, journal, llm, prompt_builder, prompt_editor, prompt_history
-from .auth import Actor, get_actor, require_human
+from .auth import Actor, get_actor, require_board_admin, require_human
 from .errors import KNOWN_FIELDS, ApiError, not_found
 from .inputs import project_path
 from .repo import (
@@ -232,7 +232,8 @@ async def rewrite_prompt(shot_id: int, body: RewriteIn, request: Request,
     shot = get_shot(conn, shot_id)
     _check_rewrite_version(conn, shot_id, body)
     payload = prompt_builder.rewrite_context(conn, shot, body.stage, body.target)
-    reply = await prompt_editor.rewrite({**payload, "current_prompt": body.text, "edit_request": body.edit_request})
+    reply = await prompt_editor.rewrite({**payload, "current_prompt": body.text, "edit_request": body.edit_request},
+                                       actor=actor, shot_id=shot_id)
     if await request.is_disconnected():
         raise ApiError(408, "prompt_edit_cancelled", "Вкладка перестала ждать ответ ИИ-правки.")
     with db.tx(conn):
@@ -241,13 +242,14 @@ async def rewrite_prompt(shot_id: int, body: RewriteIn, request: Request,
         version_id, current = prompt_history.save_version(
             conn, actor, shot, body.stage, reply["text"], origin="ai_edit", author=actor.name,
             author_kind=actor.kind, edit_request=body.edit_request, note=reply["note"], model=reply["model"],
+            cost_usd=reply.get("cost_usd"),
         )
     return _saved(conn, shot_id, version_id, current, [])
 
 
-@router.post("/api/prompts/{version_id}/make-current", summary="Сделать версию промта текущей (только владелец)")
+@router.post("/api/prompts/{version_id}/make-current", summary="Сделать версию промта текущей (администратор доски)")
 def make_current(version_id: int, actor: Actor = Depends(get_actor), conn=Depends(db.get_db)) -> dict:
-    require_human(actor, "Выбрать текущую версию промта")
+    require_board_admin(actor, "Выбрать текущую версию промта")
     with db.tx(conn):
         row = conn.execute("SELECT * FROM prompt_versions WHERE id = ?", (version_id,)).fetchone()
         if row is None:

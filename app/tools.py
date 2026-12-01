@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import db, journal
-from .auth import Actor, get_actor, require_human
+from .auth import Actor, get_actor, require_board_admin
 from .errors import KNOWN_FIELDS, ApiError, not_found
 from .passports import normalize_id
 
@@ -106,9 +106,9 @@ def _tool(conn: sqlite3.Connection, tool_id: int) -> sqlite3.Row:
     return row
 
 
-@router.post("/api/tools", status_code=201, summary="Добавить инструмент (только владелец)")
+@router.post("/api/tools", status_code=201, summary="Добавить инструмент (администратор доски)")
 def create_tool(body: ToolIn, actor: Actor = Depends(get_actor), conn=Depends(db.get_db)) -> dict:
-    require_human(actor, "Менять реестр инструментов")
+    require_board_admin(actor, "Менять реестр инструментов")
     values = _values(body)
     values["code"] = normalize_id(body.code, "инструмент")
     with db.tx(conn):
@@ -124,9 +124,9 @@ def create_tool(body: ToolIn, actor: Actor = Depends(get_actor), conn=Depends(db
     return tool_out(_tool(conn, cur.lastrowid))
 
 
-@router.patch("/api/tools/{tool_id}", summary="Подтвердить или изменить флаги инструмента (только владелец)")
+@router.patch("/api/tools/{tool_id}", summary="Подтвердить или изменить флаги инструмента (администратор доски)")
 def patch_tool(tool_id: int, body: ToolPatch, actor: Actor = Depends(get_actor), conn=Depends(db.get_db)) -> dict:
-    require_human(actor, "Менять реестр инструментов")
+    require_board_admin(actor, "Менять реестр инструментов")
     values = _values(body)
     with db.tx(conn):
         row = _tool(conn, tool_id)
@@ -139,9 +139,9 @@ def patch_tool(tool_id: int, body: ToolPatch, actor: Actor = Depends(get_actor),
     return tool_out(_tool(conn, tool_id))
 
 
-@router.delete("/api/tools/{tool_id}", summary="Убрать инструмент из реестра (только владелец)")
+@router.delete("/api/tools/{tool_id}", summary="Убрать инструмент из реестра (администратор доски)")
 def delete_tool(tool_id: int, actor: Actor = Depends(get_actor), conn=Depends(db.get_db)) -> dict:
-    require_human(actor, "Менять реестр инструментов")
+    require_board_admin(actor, "Менять реестр инструментов")
     with db.tx(conn):
         row = _tool(conn, tool_id)
         conn.execute("UPDATE tools SET deleted_at = ?, updated_by = ? WHERE id = ?", (db.now(), actor.name, tool_id))

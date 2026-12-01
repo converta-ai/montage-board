@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse
 from starlette.datastructures import UploadFile
 
 from . import db, journal
-from .auth import Actor, get_actor, require_human
+from .auth import Actor, get_actor, require_board_admin
 from .config import settings
 from .errors import ApiError
 from .files import CHUNK, _check_space, _too_big
@@ -149,7 +149,7 @@ def _store_input(project_id: int, upload: UploadFile, actor: Actor) -> dict:
                  "type": "object", "required": ["file"],
                  "properties": {"file": {"type": "string", "format": "binary"}}}}}}})
 async def upload_input(project_id: int, request: Request, actor: Actor = Depends(get_actor)) -> dict:
-    require_human(actor, "Загружать вводные файлы проекта")
+    require_board_admin(actor, "Загружать вводные файлы проекта")
     if not request.headers.get("content-type", "").startswith("multipart/form-data"):
         raise ApiError(415, "unsupported_content_type", "Нужен multipart/form-data с полем file.")
     form = await request.form()

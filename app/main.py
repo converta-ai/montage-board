@@ -14,16 +14,17 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import (
-    __version__, access, db, export, files, importer, inputs, journal, live, llm, passports, plans, projects,
-    prompt_builder, prompt_history, prompts_api, settings_api, shot_cleanup, shots, templates, tools,
+    __version__, access, agent_audit, ai_settings, db, export, files, importer, inputs, journal, live, llm, passports, plans, projects,
+    prompt_builder, prompt_history, prompts_api, regenerations, settings_api, shot_cleanup, shots, templates, tools,
 )
 from .events import hub
 from .auth import (
-    LOCAL, SESSION_COOKIE, SESSION_MAX_AGE, TUNNEL, Actor, _session_secret, get_actor, issue_session,
+    LOCAL, SESSION_COOKIE, SESSION_MAX_AGE, TUNNEL, Actor, _session_secret, agent_token, get_actor, issue_session,
     local_human_enabled, request_via,
 )
 from .config import APP_DIR, settings
 from .errors import ApiError, api_error_handler, http_error_handler, validation_error_handler
+from .keys import agent_keys
 from .fields import QA_ITEMS, SHOT_TYPES, TOOLS
 from .statuses import AGENT_TRANSITIONS, HUMAN_ONLY, STATUSES
 from .system import disk_status, project_folders
@@ -47,6 +48,7 @@ REST API монтажной таблицы Montage Board.
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init()
+    agent_keys.adopt_legacy()
     _session_secret()  # создаст SESSION_SECRET в .env при первом запуске
     await run_in_threadpool(shot_cleanup.maintain_trash)
     trash_task = asyncio.create_task(shot_cleanup.maintain_periodically())
@@ -117,7 +119,7 @@ async def gatekeeper(request: Request, call_next):
     if not is_api:
         # Браузер каждый раз сверяется с сервером (ответ 304, если файл не менялся).
         response.headers["Cache-Control"] = "no-cache"
-        if request.method == "GET" and not path.startswith("/static/"):
+        if request.method == "GET" and not path.startswith("/static/") and not agent_token(request):
             if via == LOCAL:
                 response.set_cookie(SESSION_COOKIE, issue_session(LOCAL), max_age=SESSION_MAX_AGE,
                                     httponly=True, samesite="strict", path="/")
@@ -132,8 +134,21 @@ async def gatekeeper(request: Request, call_next):
     return response
 
 
+@app.middleware("http")
+async def audit_agent_requests(request: Request, call_next):
+    if not agent_token(request):
+        return await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception:
+        await run_in_threadpool(agent_audit.response, request, 500)
+        raise
+    await run_in_threadpool(agent_audit.response, request, response.status_code)
+    return response
+
+
 for module in (projects, inputs, shots, importer, files, plans, prompts_api, llm, templates, tools, journal, export, live,
-               settings_api, shot_cleanup):
+               settings_api, ai_settings, regenerations, shot_cleanup):
     app.include_router(module.router)
 
 
@@ -144,7 +159,10 @@ def health() -> dict:
 
 @app.get("/api/whoami", tags=["Система"], summary="Кто я: проверка ключа")
 def whoami(actor: Actor = Depends(get_actor)) -> dict:
-    return {"name": actor.name, "kind": actor.kind, "via": actor.via}
+    identity = {"name": actor.name, "kind": actor.kind, "via": actor.via}
+    if actor.role and not actor.legacy:
+        identity["role"] = actor.role
+    return identity
 
 
 @app.get("/api/meta", tags=["Система"], summary="Справочники: статусы, переходы, типы шотов, QA, файлы")

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import db, journal, passports
-from .auth import Actor, get_actor, require_human
+from .auth import Actor, get_actor, require_board_admin, require_human
 from .config import settings
 from .errors import KNOWN_FIELDS, ApiError
 from .fields import folder_from_name, normalize_date, normalize_duration, normalize_folder
@@ -237,9 +237,9 @@ def list_projects(_actor: Actor = Depends(get_actor), conn=Depends(db.get_db)) -
     return {"items": items, "count": len(items)}
 
 
-@router.post("/api/projects", status_code=201, summary="Создать проект (только владелец)")
+@router.post("/api/projects", status_code=201, summary="Создать проект (администратор доски)")
 def create_project(body: ProjectCreate, actor: Actor = Depends(get_actor), conn=Depends(db.get_db)) -> dict:
-    require_human(actor, "Создать проект")
+    require_board_admin(actor, "Создать проект")
     data = body.model_dump(exclude_unset=True)
     folder, path, existed = _resolve_folder(data.pop("folder", None), body.name)
 
@@ -260,7 +260,7 @@ def create_project(body: ProjectCreate, actor: Actor = Depends(get_actor), conn=
              summary="Дублировать как шаблон: клиент, формат, персонажи, стиль и правила (только владелец)")
 def duplicate_project(project_id: int, body: ProjectDuplicate, actor: Actor = Depends(get_actor),
                       conn=Depends(db.get_db)) -> dict:
-    require_human(actor, "Дублировать проект")
+    require_board_admin(actor, "Дублировать проект")
     src = get_project(conn, project_id)
     src_dir = project_dir(src)
     folder, path, existed = _resolve_folder(body.folder, body.name)
@@ -312,10 +312,10 @@ def read_project(project_id: int, _actor: Actor = Depends(get_actor), conn=Depen
     return project_out(conn, get_project(conn, project_id))
 
 
-@router.patch("/api/projects/{project_id}", summary="Изменить шапку проекта (только владелец)")
+@router.patch("/api/projects/{project_id}", summary="Изменить шапку проекта (администратор доски)")
 def patch_project(project_id: int, body: ProjectPatch, actor: Actor = Depends(get_actor),
                   conn=Depends(db.get_db)) -> dict:
-    require_human(actor, "Изменить шапку проекта",
+    require_board_admin(actor, "Изменить шапку проекта",
                   "Вводные и правки клиента меняет владелец. Предложение оставьте комментарием к шоту.")
     with db.tx(conn):
         row = get_project(conn, project_id)

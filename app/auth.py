@@ -26,6 +26,7 @@ from dotenv import dotenv_values
 from fastapi import Request, Security
 from fastapi.security import APIKeyHeader
 
+from . import agent_policy
 from . import config as _config
 from . import db
 from .config import settings
@@ -48,6 +49,9 @@ class Actor:
     kind: str  # "human" | "agent"
     via: str  # LOCAL | TUNNEL
     client: str | None = None  # id вкладки браузера (X-Client-Id): своё изменение она не перечитывает
+    role: str | None = None
+    legacy: bool = False
+    key_digest: str | None = None
 
     @property
     def is_human(self) -> bool:
@@ -155,24 +159,61 @@ AUTH_HINT = (
 CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
+def agent_token(request: Request, x_api_key: str | None = None) -> str:
+    key = (x_api_key or request.headers.get("x-api-key", "")).strip()
+    if not key:
+        authorization = request.headers.get("authorization", "")
+        if authorization.lower().startswith("bearer "):
+            key = authorization[7:].strip()
+    return key
+
+
+def identify_agent(request: Request, key: str) -> Actor | None:
+    identity = agent_keys.authenticate(key)
+    if identity is None:
+        return None
+    name, credential = identity
+    return Actor(name, "agent", request_via(request), role=credential.role, legacy=credential.legacy,
+                 key_digest=hashlib.sha256(key.encode()).hexdigest())
+
+
+def check_agent_request(actor: Actor, method: str, path: str) -> None:
+    minimum = agent_policy.required(method, path)
+    if minimum == agent_policy.HUMAN or (actor.legacy and minimum == "admin"):
+        hint = None
+        if method == "DELETE" and path in {"/api/projects/{project_id}", "/api/shots/{shot_id}", "/api/files/{file_id}"}:
+            hint = "Агент не удаляет проекты, шоты и файлы — удаление только через интерфейс."
+        require_human(actor, "Выполнять это действие", hint)
+    if (actor.legacy and (method, path) in agent_policy.SCOPED_ONLY) or not agent_policy.allowed(actor.role, minimum):
+        raise ApiError(403, "agent_permission_denied", "У агента недостаточно прав для этого действия.",
+                       required=minimum)
+
+
+def recheck_generation(actor: Actor) -> None:
+    if actor.is_human:
+        return
+    entry = agent_keys.entries().get(actor.name)
+    if (not entry or entry.legacy or not agent_policy.allowed(entry.role, "generate")
+            or not hmac.compare_digest(hashlib.sha256(entry.key.encode()).hexdigest(), actor.key_digest or "")):
+        raise ApiError(403, "agent_permission_denied", "Ключ агента отозван или его права изменились.")
+
+
 def get_actor(request: Request, x_api_key: str | None = Security(api_key_scheme)) -> Actor:
     via = request_via(request)
     client = request.headers.get("x-client-id")
     client = client if client and CLIENT_ID_RE.match(client) else None
 
-    key = (x_api_key or "").strip()
-    if not key:
-        auth = request.headers.get("authorization", "")
-        if auth.lower().startswith("bearer "):
-            key = auth[7:].strip()
-
+    key = agent_token(request, x_api_key)
     if key:
-        name = agent_keys.lookup(key)
-        if name is None:
+        actor = identify_agent(request, key)
+        if actor is None:
             raise ApiError(401, "invalid_key", "Ключ агента не подходит: он неверный или отозван.",
-                           "Проверьте ключ в заголовке X-API-Key. Новый ключ выдаёт владелец в «Настройках».")
-        _touch_agent(name)
-        return Actor(name, "agent", via, client)
+                           "Проверьте ключ в заголовке X-API-Key. Новый ключ выдаётся в настройках.")
+        request.state.agent = actor
+        route = request.scope.get("route")
+        check_agent_request(actor, request.method, getattr(route, "path", ""))
+        _touch_agent(actor.name)
+        return Actor(actor.name, actor.kind, via, client, actor.role, actor.legacy, actor.key_digest)
 
     token = request.cookies.get(SESSION_COOKIE)
     human_allowed = via != LOCAL or local_human_enabled()
@@ -201,3 +242,8 @@ def require_local_human(actor: Actor, action: str) -> None:
     if actor.via != LOCAL:
         raise ApiError(403, "local_only", f"{action} — только на самом ПК.",
                        f"Откройте http://localhost:{settings.local_port}/ на компьютере с сервисом.")
+
+
+def require_board_admin(actor: Actor, action: str, how_to_fix: str | None = None) -> None:
+    if not actor.is_human and actor.role != "admin":
+        require_human(actor, action, how_to_fix)

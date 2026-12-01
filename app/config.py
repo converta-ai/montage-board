@@ -86,8 +86,6 @@ class Settings:
     llm_vision: bool = False  # on — модель видит картинки: этапам last и video передаётся первый кадр
     llm_thinking: bool = True  # off — модель отвечает без скрытых рассуждений (дешевле и быстрее)
     llm_timeout: int = 180
-    prompt_edit_secret_file: Path | None = None
-    prompt_edit_url: str = ""
 
     @property
     def data_dir(self) -> Path:
@@ -109,7 +107,6 @@ class Settings:
     def from_env(cls) -> "Settings":
         mode = (os.getenv("APPROVED_MODE") or "hardlink").strip().lower()
         ffmpeg = _find_tool(os.getenv("FFMPEG"), "ffmpeg")
-        prompt_edit_secret = (os.getenv("N8N_PROMPT_EDIT_SECRET_FILE") or "").strip()
         return cls(
             montage_root=Path(os.getenv("MONTAGE_ROOT") or APP_DIR.parent).resolve(),
             env_file=ENV_FILE,
@@ -133,8 +130,6 @@ class Settings:
             llm_vision=_flag(os.getenv("LLM_VISION"), default=False),
             llm_thinking=_flag(os.getenv("LLM_THINKING"), default=True),
             llm_timeout=int(os.getenv("LLM_TIMEOUT", "180")),
-            prompt_edit_secret_file=Path(prompt_edit_secret) if prompt_edit_secret else None,
-            prompt_edit_url=(os.getenv("PROMPT_EDIT_WEBHOOK_URL") or "").strip(),
         )
 
 

@@ -40,7 +40,11 @@ ACTIONS = {
     "import": "импортировал раскадровку",
     "export": "сохранил экспорт в export\\",
     "delete": "удалил шот",
+    "transcript": "сохранил расшифровку",
+    "transcript_current": "выбрал версию расшифровки",
+    "ai_settings_update": "изменил настройки провайдеров",
     "agent_key_create": "выдал ключ агенту",
+    "agent_role_update": "изменил уровень агента",
     "agent_key_revoke": "отозвал ключ агента",
 }
 

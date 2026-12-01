@@ -26,7 +26,7 @@ def test_human_rewrite_versions_and_context(human, agent, project, monkeypatch, 
         assert upload(human, sid, "last_frame").status_code == 201
     calls = []
 
-    async def edit(payload):
+    async def edit(payload, **_):
         calls.append(payload)
         return {"text": "rewritten", "note": "changed", "model": "test"}
 
@@ -53,21 +53,21 @@ def test_human_rewrite_versions_and_context(human, agent, project, monkeypatch, 
 def test_failed_rewrite_does_not_create_version(human, project, monkeypatch):
     _, path, before = setup_prompt(human, project, prompt_first="original")
 
-    async def unavailable(_):
-        raise ApiError(502, "prompt_edit_unavailable", "Нет связи с n8n. Повторите позже.")
+    async def unavailable(_, **_context):
+        raise ApiError(502, "prompt_edit_unavailable", "Нет связи с провайдером. Повторите позже.")
 
     monkeypatch.setattr(prompt_editor, "rewrite", unavailable)
     body = {"stage": "first", "version_id": before[0]['id'], "text": "original", "edit_request": "свет"}
     response = human.post(path + "/rewrite", json=body)
     assert response.status_code == 502
-    assert 'Нет связи с n8n' in response.json()['error']['message']
+    assert 'Нет связи с провайдером' in response.json()['error']['message']
     assert human.get(path).json()['items'] == before
 
 
 def test_concurrent_manual_save_wins(human, project, monkeypatch):
     sid, path, before = setup_prompt(human, project, prompt_first="original")
 
-    async def edit(_):
+    async def edit(_, **_context):
         assert human.patch(f"/api/shots/{sid}", json={"prompt_first": "manual"}).status_code == 200
         return {"text": "rewritten", "note": "changed", "model": "test"}
 
@@ -76,3 +76,48 @@ def test_concurrent_manual_save_wins(human, project, monkeypatch):
                           "text": "original", "edit_request": "свет"})
     assert response.status_code == 409
     assert [v['text'] for v in human.get(path).json()['items']] == ['manual', 'original']
+
+
+def test_rewrite_uses_default_alias_and_schema(human, project, monkeypatch, tmp_path):
+    import dataclasses
+    import json
+    from contextlib import closing
+
+    import httpx
+
+    from app import ai_settings, db, llm
+
+    monkeypatch.delenv("AI_PROMPT_MODEL")
+    route = ai_settings.defaults()
+    assert route.default.model == "montage-prompt-edit"
+    key = tmp_path / "key"
+    key.write_text("test-key")
+    monkeypatch.setattr(llm, "settings", dataclasses.replace(llm.settings, llm_key_file=key))
+    sid, path, before = setup_prompt(human, project, prompt_first="original")
+    calls = []
+
+    def fake(request):
+        body = json.loads(request.content)
+        calls.append(body)
+        if len(calls) == 1:
+            return httpx.Response(404, json={"error": {"code": "model_not_found"}})
+        return httpx.Response(200, headers={"x-litellm-response-cost": "0.001"}, json={
+            "choices": [{"message": {"content": '{"prompt": "rewritten", "note": "Свет."}'}}],
+        })
+
+    monkeypatch.setattr(llm, "_transport", httpx.MockTransport(fake))
+    with closing(db.connect()) as conn:
+        old = ai_settings.load(conn)
+        conn.execute("UPDATE ai_settings SET routing = ? WHERE id = 1", (route.model_dump_json(),))
+    try:
+        result = human.post(path + "/rewrite", json={"stage": "first", "version_id": before[0]["id"],
+                            "text": "original", "edit_request": "свет"})
+        assert result.status_code == 201, result.text
+        assert result.json()["cost_usd"] == 0.001
+        assert [call["model"] for call in calls] == [route.default.model, llm.settings.llm_model]
+        assert calls[0]["temperature"] == 0.3
+        assert calls[0]["response_format"]["json_schema"]["strict"]
+        assert "CURRENT_PROMPT\noriginal" in calls[0]["messages"][1]["content"]
+    finally:
+        with closing(db.connect()) as conn:
+            conn.execute("UPDATE ai_settings SET routing = ? WHERE id = 1", (old.model_dump_json(),))

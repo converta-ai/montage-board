@@ -297,6 +297,7 @@
         this.load();
       },
     },
+    unmounted() { this._disposed = true; },
     methods: {
       async reset() {
         this.data = null;
@@ -429,33 +430,39 @@
         }
       },
       canRewrite(s) {
-        return this.editBases[s] && this.current(s) && this.drafts[s].trim() && this.rewriteRequests[s].trim()
+        return this.llm?.configured && this.editBases[s] && this.current(s) && this.drafts[s].trim() && this.rewriteRequests[s].trim()
           && !this.rewriting[s] && !this.busy[s];
       },
       async rewrite(s) {
         if (!this.canRewrite(s)) return;
         const id = this.shot.id;
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 60000);
         this.rewriting[s] = true;
         this.rewriteErrors[s] = "";
         try {
-          await MB.api("POST", `/api/shots/${id}/prompts/rewrite`, {
-            stage: s, version_id: this.editBases[s], text: this.drafts[s], edit_request: this.rewriteRequests[s],
-            ...(s === "rework" ? { target: this.target } : {}),
-          }, controller.signal);
-          if (this.shot.id !== id) return;
-          this.editing[s] = false;
-          await this.load();
-          this.$emit("refresh");
+          const api = `/api/shots/${id}/regenerations`;
+          const { id: jobId } = await MB.post(api, {
+            process: "prompt", target: s, version_id: this.editBases[s],
+            text: this.drafts[s], edit_request: this.rewriteRequests[s],
+            ...(s === "rework" ? { rework_target: this.target } : {}),
+          });
+          while (this.shot.id === id && !this._disposed) {
+            const response = await MB.get(api);
+            const job = response.items.find((item) => item.id === jobId);
+            if (!job) throw Error("Задание ИИ-правки недоступно.");
+            if (job.status === "failed") throw Error(job.error || "Не удалось выполнить ИИ-правку.");
+            if (job.status === "succeeded") {
+              if (!job.is_current) MB.toast("Результат сохранён в истории версий.");
+              this.editing[s] = false;
+              await this.load();
+              this.$emit("refresh");
+              break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 1200));
+          }
         } catch (e) {
-          if (this.shot.id !== id) return;
-          this.rewriteErrors[s] = controller.signal.aborted
-            ? "ИИ-правка не ответила за 60 секунд. Повторите позже."
-            : e.message || "Не удалось выполнить ИИ-правку.";
+          if (this.shot.id === id && !this._disposed) this.rewriteErrors[s] = e.message || "Не удалось выполнить ИИ-правку.";
         } finally {
-          clearTimeout(timer);
-          if (this.shot.id === id) this.rewriting[s] = false;
+          if (this.shot.id === id && !this._disposed) this.rewriting[s] = false;
         }
       },
       async makeCurrent(v) {
@@ -516,7 +523,7 @@
               <textarea class="textarea" v-autosize v-model="drafts[s]" rows="5" :aria-label="'Промт: ' + stageLabel(s)" :readonly="!!rewriting[s]"></textarea>
               <div v-if="llm && llm.prompt_edit" class="row wrap prompt__rewrite">
                 <label class="prompt__rewrite-input">
-                  <span>Что изменить</span>
+                  <span>Что поправить</span>
                   <input class="input" type="text" v-model="rewriteRequests[s]" maxlength="4000" :disabled="!editBases[s] || !current(s) || !!rewriting[s]">
                 </label>
                 <button class="btn btn--sm" type="button" :disabled="!canRewrite(s)" :aria-busy="!!rewriting[s]" @click="rewrite(s)">

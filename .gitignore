@@ -1,0 +1,47 @@
+# Секреты и ключи
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+secrets/
+credentials/
+vkey_*
+
+# Базы и бэкапы
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.dump
+*.bak
+*.bak-*
+*.orig
+*.rej
+_backup/
+_data/
+*.tar
+*.tar.gz
+*.zip
+
+# Временные файлы и журналы
+*.tmp
+*.part
+*.swp
+*~
+*.log
+.DS_Store
+
+# Python сервиса и окружения (ставятся заново, см. README)
+.python/
+.venv/
+
+# Служебное Python и редакторы
+__pycache__/
+*.pyc
+.pytest_cache/
+.vscode/
+.idea/

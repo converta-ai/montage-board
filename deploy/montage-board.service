@@ -1,0 +1,26 @@
+# Linux server install. A dedicated system user keeps the board away from your other files;
+# pair it with the egress guard (Zvezdochot deploy/firewall) if agents can make it fetch URLs.
+#   sudo useradd --system --create-home --home-dir /srv/montage --shell /usr/sbin/nologin montage
+#   sudo -u montage git clone <repo> /srv/montage/_app && cd /srv/montage/_app
+#   sudo -u montage python3 -m venv .venv && sudo -u montage .venv/bin/pip install -r requirements.txt
+#   sudo -u montage cp .env.example .env   # set MONTAGE_ROOT=/srv/montage, LOCAL_HUMAN=off
+#   sudo cp deploy/montage-board.service /etc/systemd/system/ && sudo systemctl enable --now montage-board
+[Unit]
+Description=Montage Board
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=montage
+Group=montage
+WorkingDirectory=/srv/montage/_app
+ExecStart=/srv/montage/_app/.venv/bin/python run.py
+# Optional prompt builder: LiteLLM virtual key as a credential file, not an env var.
+# LoadCredential=litellm_key:/path/to/secrets/vkey_montage-board
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

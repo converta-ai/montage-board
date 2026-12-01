@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Проекты — Montage Board</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+  <div id="disk-alert" class="banner banner--danger" role="alert" hidden></div>
+  <header class="topbar">
+    <a class="brand" href="/">Montage Board</a>
+    <nav class="topnav">
+      <a href="/" data-nav="home">Проекты</a>
+      <a href="/settings" data-nav="settings">Настройки</a>
+      <a href="/docs" target="_blank" rel="noopener">API</a>
+    </nav>
+    <div id="disk-meter" class="disk-meter">Диск: …</div>
+  </header>
+
+  <div id="app" v-cloak></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="/static/vendor/vue.global.prod.js"></script>
+  <script src="/static/js/core.js"></script>
+  <script src="/static/js/components.js"></script>
+  <script src="/static/js/disk.js"></script>
+  <script src="/static/js/home.js"></script>
+</body>
+</html>

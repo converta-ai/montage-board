@@ -51,7 +51,7 @@ class FakeModel:
 @pytest.fixture
 def model(monkeypatch, tmp_path):
     key = tmp_path / "litellm_key"
-    key.write_text(KEY)
+    key.write_text(KEY, encoding="utf-8")
     fake = FakeModel()
     monkeypatch.setattr(llm, "_transport", httpx.MockTransport(fake))
     monkeypatch.setattr(llm, "settings", dataclasses.replace(settings, llm_key_file=key))

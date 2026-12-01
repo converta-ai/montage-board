@@ -43,11 +43,11 @@ def read(path: Path) -> dict:
         data = path.read_bytes()
     except FileNotFoundError:
         return {}
-    return json.loads(_crypt(data, decrypt=True))
+    return json.loads(_crypt(data, decrypt=True).decode("utf-8"))
 
 
 def write(path: Path, payload: dict) -> None:
-    encrypted = _crypt(json.dumps(payload, ensure_ascii=False).encode(), decrypt=False)
+    encrypted = _crypt(json.dumps(payload, ensure_ascii=False).encode("utf-8"), decrypt=False)
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
         target = Path(temp.name)

@@ -74,7 +74,7 @@ def test_clear_all_moves_history_and_approved_then_expires(human, project):
     assert all(human.get(f"/api/files/{fid}").status_code == 404 for fid in ids)
 
     manifest_path, = (shot_cleanup._trash_root() / str(project["id"])).glob("*/manifest.json")
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     for entry in manifest["files"]:
         assert entry["shot_id"] == sid and entry["shot_code"] == "01"
         source = entry["original_path"]
@@ -87,7 +87,7 @@ def test_clear_all_moves_history_and_approved_then_expires(human, project):
     shot_cleanup.maintain_trash()
     assert manifest_path.exists()
     manifest["expires_at"] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
-    manifest_path.write_text(json.dumps(manifest))
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     shot_cleanup.maintain_trash()
     assert not manifest_path.parent.exists()
     assert not approved.exists()

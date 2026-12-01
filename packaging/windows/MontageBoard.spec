@@ -12,7 +12,8 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 exe = EXE(
-    pyz, a.scripts, [], exclude_binaries=True, name="MontageBoard",
+    pyz, a.scripts, [("X utf8", None, "OPTION")],
+    exclude_binaries=True, name="MontageBoard",
     console=False, upx=False,
 )
 app = COLLECT(exe, a.binaries, a.datas, name="MontageBoard", upx=False)

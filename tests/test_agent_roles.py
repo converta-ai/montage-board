@@ -54,7 +54,7 @@ def test_legacy_is_migrated_without_an_expansion(tmp_path, human, agent, project
     keys = AgentKeys(path)
     assert keys.adopt_legacy() == ["existing"]
     assert keys.adopt_legacy() == []
-    assert "AGENT_ROLES=existing:generate-legacy" in path.read_text()
+    assert "AGENT_ROLES=existing:generate-legacy" in path.read_text(encoding="utf-8")
     credential = keys.entries()["existing"]
     assert credential.role == "generate" and credential.legacy
     sid = make_shots(human, project["id"], [{"code": "01"}]).json()["created"][0]["id"]

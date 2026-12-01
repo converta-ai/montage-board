@@ -13,7 +13,7 @@ APP_DIR = Path(__file__).resolve().parent.parent
 # MB_ENV_FILE нужен только тестам: они работают со своим .env и своей папкой.
 DESKTOP_HOME = Path(os.environ["APPDATA"]) / "Montage Board" if os.getenv("MB_DESKTOP") == "1" else None
 ENV_FILE = DESKTOP_HOME / ".env" if DESKTOP_HOME else Path(os.getenv("MB_ENV_FILE") or APP_DIR / ".env")
-load_dotenv(ENV_FILE)
+load_dotenv(ENV_FILE, encoding="utf-8")
 
 # Сервис слушает только этот компьютер. Из локальной сети его не видно,
 # снаружи он доступен только через Cloudflare Tunnel. Намеренно не в .env.

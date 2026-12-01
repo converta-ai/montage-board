@@ -27,8 +27,10 @@ $program = Join-Path $work 'Installed program'
 $projects = Join-Path $work ('Projects ' + [char]0x0416)
 $sourceAppData = $env:APPDATA
 $sourceLocalPort = $env:LOCAL_PORT
+$sourcePythonUtf8 = $env:PYTHONUTF8
 $env:APPDATA = Join-Path $work 'Roaming'
 $env:LOCAL_PORT = '18765'
+$env:PYTHONUTF8 = '0'
 $profilePath = Join-Path $env:APPDATA 'Montage Board'
 $exe = Join-Path $program 'MontageBoard.exe'
 $url = 'http://127.0.0.1:18765'
@@ -58,12 +60,17 @@ function Invoke-Board($Path, $Method = 'GET', $Body = $null, $Headers = @{}) {
     Invoke-WebRequest @options
 }
 
+function Invoke-BoardJson($Path, $Method = 'GET', $Body = $null, $Headers = @{}) {
+    $response = Invoke-Board $Path $Method $Body $Headers
+    [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()) | ConvertFrom-Json
+}
+
 function Start-Board {
     Start-Process -FilePath $exe -ArgumentList '--background' | Out-Null
     $until = [DateTime]::UtcNow.AddSeconds(35)
     do {
         try {
-            $health = (Invoke-Board '/api/health').Content | ConvertFrom-Json
+            $health = Invoke-BoardJson '/api/health'
             if ($health.status -eq 'ok' -and $health.app -eq 'montage-board') { return }
         } catch { Start-Sleep -Milliseconds 250 }
     } while ([DateTime]::UtcNow -lt $until)
@@ -144,17 +151,20 @@ try {
     Expect-Forbidden '/api/setup' 'POST' @{'Sec-Fetch-Site' = 'same-site'}
 
     $provider = @{url = "http://127.0.0.1:$providerPort/v1"; key = 'sandbox-provider-secret'}
-    $check = (Invoke-Board '/api/setup/check' 'POST' $provider).Content | ConvertFrom-Json
+    $check = Invoke-BoardJson '/api/setup/check' 'POST' $provider
     if (!$check.reachable -or 'sandbox-text' -notin $check.models) { throw 'Provider check did not list models.' }
     Invoke-Board '/api/setup' 'POST' @{
         projects = $projects; provider = $provider; mode = 'advanced';
         models = @{prompt = 'sandbox-text'; image = 'sandbox-image'}
     } | Out-Null
-    $project = (Invoke-Board '/api/projects' 'POST' @{
-        name = 'Windows installer smoke test'; folder = 'Example'
-    }).Content | ConvertFrom-Json
+    $projectFolder = 'Example-' + [char]0x0416
+    $project = Invoke-BoardJson '/api/projects' 'POST' @{
+        name = 'Windows installer smoke test'; folder = $projectFolder
+    }
+    $info = Invoke-BoardJson '/api/system/info'
+    if ($projectFolder -notin $info.project_folders) { throw 'Cyrillic project folder was not listed.' }
     Invoke-Board "/api/projects/$($project.id)/shots" 'POST' @{shots = @(@{code = 'T01'; prompt_first = 'Test prompt'})} | Out-Null
-    $agent = (Invoke-Board '/api/settings/agents' 'POST' @{name = 'windows-smoke'; role = 'read'}).Content | ConvertFrom-Json
+    $agent = Invoke-BoardJson '/api/settings/agents' 'POST' @{name = 'windows-smoke'; role = 'read'}
     $markers = @($provider.key, $agent.key)
     foreach ($secretFile in @('session.dpapi', 'setup.dpapi', 'agents.dpapi')) {
         if (!(Test-Path (Join-Path $profilePath $secretFile))) { throw "Missing $secretFile." }
@@ -175,19 +185,23 @@ try {
     $shell = New-Object -ComObject WScript.Shell
     if ($shell.CreateShortcut($startup).Arguments -ne '--background') { throw 'Autostart would open the browser.' }
     Start-Board
-    $setupInfo = (Invoke-Board '/api/setup').Content | ConvertFrom-Json
+    $appLog = Join-Path $profilePath 'logs\montage.log'
+    if ((Get-Content -LiteralPath $appLog -Encoding UTF8) -notcontains 'Python UTF-8 mode: 1') {
+        throw 'The packaged interpreter did not enable UTF-8 mode.'
+    }
+    $setupInfo = Invoke-BoardJson '/api/setup'
     if (!$setupInfo.complete -or !$setupInfo.provider_configured -or $setupInfo.projects -ne $projects) {
         throw 'Desktop settings did not survive upgrade.'
     }
-    $routing = (Invoke-Board '/api/settings/ai').Content | ConvertFrom-Json
+    $routing = Invoke-BoardJson '/api/settings/ai'
     if ($routing.active.prompt.model -ne 'sandbox-text' -or $routing.active.image.model -ne 'sandbox-image') {
         throw 'Model routes did not survive upgrade.'
     }
-    $after = (Invoke-Board "/api/projects/$($project.id)/shots").Content | ConvertFrom-Json
+    $after = Invoke-BoardJson "/api/projects/$($project.id)/shots"
     if (@($after.items).Count -ne 1 -or $after.items[0].code -ne 'T01') { throw 'Project data did not survive upgrade.' }
-    $identity = (Invoke-Board '/api/whoami' 'GET' $null @{'X-API-Key' = $agent.key}).Content | ConvertFrom-Json
+    $identity = Invoke-BoardJson '/api/whoami' 'GET' $null @{'X-API-Key' = $agent.key}
     if ($identity.role -ne 'read') { throw 'DPAPI agent key did not survive upgrade.' }
-    $providerCheck = (Invoke-Board '/api/settings/ai/providers/desktop/check' 'POST').Content | ConvertFrom-Json
+    $providerCheck = Invoke-BoardJson '/api/settings/ai/providers/desktop/check' 'POST'
     if (!$providerCheck.reachable) { throw 'DPAPI provider key did not survive upgrade.' }
 
     Run-Installer $Setup '' '03-disable-autostart'
@@ -195,7 +209,7 @@ try {
     $uninstaller = Get-ChildItem -LiteralPath $program -Filter 'unins*.exe' | Select-Object -First 1
     $uninstall = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
     if ($uninstall.ExitCode -ne 0 -or (Test-Path $exe) -or (Test-Path $startMenu)) { throw 'Uninstall failed.' }
-    if (!(Test-Path (Join-Path $profilePath 'data\montage.db')) -or !(Test-Path (Join-Path $projects 'Example'))) {
+    if (!(Test-Path (Join-Path $profilePath 'data\montage.db')) -or !(Test-Path (Join-Path $projects $projectFolder))) {
         throw 'Uninstall removed the data or projects.'
     }
     $status = 'PASS'
@@ -209,6 +223,7 @@ try {
     if ($mock) { Remove-Job -Job $mock -Force }
     $env:APPDATA = $sourceAppData
     $env:LOCAL_PORT = $sourceLocalPort
+    $env:PYTHONUTF8 = $sourcePythonUtf8
     $logPath = Join-Path $profilePath 'logs\montage.log'
     if (Test-Path $logPath) { Copy-Item $logPath (Join-Path $Results 'montage.log') -Force }
     ("$status " + [DateTime]::UtcNow.ToString('o')) |

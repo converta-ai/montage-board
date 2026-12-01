@@ -23,6 +23,7 @@ from collections.abc import Callable
 import uvicorn
 
 from app.config import BIND_HOST, settings
+from app.console import configure_utf8
 from app.events import hub
 from app.main import app
 
@@ -91,6 +92,7 @@ async def _serve_all(servers: list[_Server], stop_requested: Callable[[], bool] 
 
 
 def main(argv: list[str] | None = None, *, stop_requested: Callable[[], bool] | None = None) -> int:
+    configure_utf8()
     parser = argparse.ArgumentParser(description="Montage Board")
     parser.add_argument("--open", action="store_true", help="открыть браузер после запуска")
     args = parser.parse_args(argv)

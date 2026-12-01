@@ -88,7 +88,7 @@ def _session_secret() -> bytes:
         else:
             value = ""
             if settings.env_file.exists():
-                value = (dotenv_values(settings.env_file).get("SESSION_SECRET") or "").strip()
+                value = (dotenv_values(settings.env_file, encoding="utf-8").get("SESSION_SECRET") or "").strip()
             if not value:
                 value = secrets.token_urlsafe(32)
                 set_env_value(settings.env_file, "SESSION_SECRET", value)

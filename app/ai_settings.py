@@ -74,7 +74,7 @@ def _env_object(name: str) -> dict:
 def prompt_default_model() -> str:
     model = os.getenv("AI_PROMPT_MODEL")
     if model is None:
-        model = dotenv_values(APP_DIR / ".env.example").get("AI_PROMPT_MODEL") or ""
+        model = dotenv_values(APP_DIR / ".env.example", encoding="utf-8").get("AI_PROMPT_MODEL") or ""
     return model.strip()
 
 

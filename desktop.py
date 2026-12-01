@@ -13,6 +13,8 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from ctypes import wintypes
 from pathlib import Path
 
+from app.console import configure_utf8
+
 ALREADY_EXISTS = 183
 WAIT_OBJECT = 0
 WAIT_ABANDONED = 0x80
@@ -101,6 +103,7 @@ def _error(text: str, *, background: bool) -> int:
 
 
 def main() -> int:
+    configure_utf8()
     parser = argparse.ArgumentParser(description="Montage Board for Windows")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--open", action="store_true", help="open the browser (default)")
@@ -124,6 +127,7 @@ def main() -> int:
         except OSError:
             pass
     with file.open("a", encoding="utf-8", buffering=1) as log, redirect_stdout(log), redirect_stderr(log):
+        print(f"Python UTF-8 mode: {sys.flags.utf8_mode}")
         try:
             from run import _is_montage_board, _port_in_use, main as serve, settings
 

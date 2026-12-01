@@ -91,7 +91,7 @@ def test_rewrite_uses_default_alias_and_schema(human, project, monkeypatch, tmp_
     route = ai_settings.defaults()
     assert route.default.model == "montage-prompt-edit"
     key = tmp_path / "key"
-    key.write_text("test-key")
+    key.write_text("test-key", encoding="utf-8")
     monkeypatch.setattr(llm, "settings", dataclasses.replace(llm.settings, llm_key_file=key))
     sid, path, before = setup_prompt(human, project, prompt_first="original")
     calls = []

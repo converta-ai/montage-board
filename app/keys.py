@@ -26,6 +26,7 @@ from tempfile import mkstemp
 from dotenv import dotenv_values
 
 from .config import settings
+from .console import configure_utf8
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
 KEY_PREFIX = "mbk_"
@@ -108,7 +109,7 @@ class AgentKeys:
 
             values = desktop_secrets.read(self.protected_file)
         else:
-            values = dotenv_values(self.env_file, interpolate=False) if stamp is not None else {}
+            values = dotenv_values(self.env_file, interpolate=False, encoding="utf-8") if stamp is not None else {}
         self._keys = parse_keys(values.get("AGENT_KEYS") or "")
         self._roles = parse_keys(values.get("AGENT_ROLES") or "")
         self._stamp = stamp
@@ -199,6 +200,7 @@ agent_keys = AgentKeys(settings.env_file, settings.desktop_home / "agents.dpapi"
 
 
 def _cli(argv: list[str]) -> int:
+    configure_utf8()
     usage = "Использование: python -m app.keys list | create <имя> [read|comment|generate|admin] | revoke <имя>"
     if not argv:
         print(usage)

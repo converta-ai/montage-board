@@ -37,6 +37,9 @@ class ClearIn(BaseModel):
 
 
 def _trash_root() -> Path:
+    # Keep media moves on the projects volume, even with SQLite on the system drive.
+    if settings.desktop_home:
+        return settings.projects_root / "_montage-trash"
     return settings.data_dir / "trash"
 
 
@@ -133,7 +136,7 @@ def _maintain_batch(conn: sqlite3.Connection, batch: Path, now: datetime) -> Non
         return
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assets = manifest["files"]
-    root = _source(settings.montage_root, manifest["project_folder"])
+    root = _source(settings.projects_root, manifest["project_folder"])
     marker = manifest["journal_id"]
     committed = conn.execute(
         "SELECT 1 FROM journal WHERE id = ? AND project_id = ? AND json_extract(new_value, '$.trash_batch') = ?",
@@ -194,7 +197,7 @@ def _clear(conn: sqlite3.Connection, actor: Actor, project_id: int, body: ClearI
 
             slots = {"frames": FRAME_SLOTS, "prompts": (), "all": tuple(FILE_COLS)}[body.action]
             if slots:
-                root = _source(settings.montage_root, project["folder"])
+                root = _source(settings.projects_root, project["folder"])
                 assets = _assets(conn, project_id, root, shots, slots)
                 if assets:
                     batch = _trash_root() / str(project_id) / uuid4().hex

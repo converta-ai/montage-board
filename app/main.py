@@ -5,16 +5,17 @@ from __future__ import annotations
 import asyncio
 import time
 from contextlib import asynccontextmanager, suppress
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import (
-    __version__, access, agent_audit, ai_settings, db, export, files, importer, inputs, journal, live, llm, passports, plans, projects,
+    __version__, access, agent_audit, ai_settings, db, desktop_profile, desktop_setup, export, files, importer, inputs, journal, live, llm, passports, plans, projects,
     prompt_builder, prompt_history, prompts_api, regenerations, settings_api, shot_cleanup, shots, templates, tools,
 )
 from .events import hub
@@ -48,8 +49,10 @@ REST API монтажной таблицы Montage Board.
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init()
+    if settings.desktop_home and not desktop_profile.load(settings.desktop_home):
+        settings.projects_root.mkdir(parents=True, exist_ok=True)
     agent_keys.adopt_legacy()
-    _session_secret()  # создаст SESSION_SECRET в .env при первом запуске
+    _session_secret()
     await run_in_threadpool(shot_cleanup.maintain_trash)
     trash_task = asyncio.create_task(shot_cleanup.maintain_periodically())
     try:
@@ -92,6 +95,24 @@ LOCAL_UI_CLOSED = TUNNEL_UI_CLOSED.replace(
 )
 
 
+def _desktop_cross_site(request: Request, host: str) -> bool:
+    expected = f"http://{host}:{settings.local_port}"
+    origin = request.headers.get("origin")
+    if origin is not None and origin != expected:
+        return True
+    is_api = request.url.path.startswith("/api/")
+    if is_api and (referer := request.headers.get("referer")):
+        try:
+            source = urlsplit(referer)
+            if f"{source.scheme}://{source.netloc}" != expected:
+                return True
+        except ValueError:
+            return True
+    site = request.headers.get("sec-fetch-site")
+    return site in {"cross-site", "same-site"} and (is_api or request.method not in {"GET", "HEAD"})
+
+
+
 @app.middleware("http")
 async def gatekeeper(request: Request, call_next):
     via = request_via(request)
@@ -105,6 +126,8 @@ async def gatekeeper(request: Request, call_next):
         if host not in LOCAL_HOSTS:
             return ApiError(400, "bad_host", f"Неверный адрес «{host}».",
                             f"Откройте http://localhost:{settings.local_port}/").response()
+        if settings.desktop_home and _desktop_cross_site(request, host):
+            return ApiError(403, "cross_site_request", "Запрос должен исходить из вкладки Montage Board.").response()
         if not is_api and not local_human_enabled():
             return HTMLResponse(LOCAL_UI_CLOSED, status_code=403)
     elif not is_api:
@@ -115,7 +138,16 @@ async def gatekeeper(request: Request, call_next):
             access.log.warning("интерфейс закрыт: %s %s — %s", request.method, path, exc)
             return HTMLResponse(TUNNEL_UI_CLOSED, status_code=403)
 
-    response = await call_next(request)
+    needs_setup = settings.desktop_home and not desktop_profile.load(settings.desktop_home)
+    if needs_setup and is_api and request.method not in {"GET", "HEAD", "OPTIONS"} and path not in {"/api/setup", "/api/setup/check"}:
+        response = ApiError(409, "setup_required", "Сначала завершите мастер первого запуска.").response()
+    elif needs_setup and not is_api and path not in {"/setup", "/docs"} and not path.startswith("/static/"):
+        response = RedirectResponse("/setup")
+    else:
+        response = await call_next(request)
+    if settings.desktop_home:
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
     if not is_api:
         # Браузер каждый раз сверяется с сервером (ответ 304, если файл не менялся).
         response.headers["Cache-Control"] = "no-cache"
@@ -148,13 +180,16 @@ async def audit_agent_requests(request: Request, call_next):
 
 
 for module in (projects, inputs, shots, importer, files, plans, prompts_api, llm, templates, tools, journal, export, live,
-               settings_api, ai_settings, regenerations, shot_cleanup):
+               settings_api, ai_settings, desktop_setup, regenerations, shot_cleanup):
     app.include_router(module.router)
 
 
 @app.get("/api/health", tags=["Система"], summary="Сервис работает (без ключа)")
 def health() -> dict:
-    return {"status": "ok", "version": __version__}
+    result = {"status": "ok", "version": __version__}
+    if settings.desktop_home:
+        result["app"] = "montage-board"
+    return result
 
 
 @app.get("/api/whoami", tags=["Система"], summary="Кто я: проверка ключа")
@@ -192,15 +227,17 @@ def meta(_actor: Actor = Depends(get_actor)) -> dict:
 
 @app.get("/api/system/disk", tags=["Система"], summary="Свободное место на диске с проектами")
 def disk(_actor: Actor = Depends(get_actor)) -> dict:
-    return disk_status(settings.montage_root, settings.disk_warn_gb)
+    return disk_status(settings.projects_root, settings.disk_warn_gb)
 
 
 @app.get("/api/system/info", tags=["Система"], summary="Версия, корневая папка, папки проектов")
 def info(_actor: Actor = Depends(get_actor)) -> dict:
     return {
         "version": __version__,
-        "montage_root": str(settings.montage_root),
-        "project_folders": project_folders(settings.montage_root),
+        "montage_root": str(settings.projects_root),
+        "project_folders": project_folders(settings.projects_root),
+        **({"desktop_setup": not desktop_profile.load(settings.desktop_home).get("provider")}
+           if settings.desktop_home else {}),
     }
 
 
@@ -220,3 +257,10 @@ def project_page(project_id: int) -> FileResponse:
 @app.get("/settings", include_in_schema=False)
 def settings_page() -> FileResponse:
     return FileResponse(STATIC_DIR / "settings.html")
+
+
+@app.get("/setup", include_in_schema=False)
+def setup_page():
+    if not settings.desktop_home or desktop_profile.load(settings.desktop_home).get("provider"):
+        return RedirectResponse("/")
+    return FileResponse(STATIC_DIR / "setup.html")

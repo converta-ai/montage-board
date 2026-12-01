@@ -18,6 +18,7 @@ import sys
 import threading
 import urllib.request
 import webbrowser
+from collections.abc import Callable
 
 import uvicorn
 
@@ -42,13 +43,20 @@ def _port_in_use(port: int) -> bool:
 
 def _is_montage_board(port: int) -> bool:
     try:
-        with urllib.request.urlopen(f"http://{BIND_HOST}:{port}/api/health", timeout=2) as r:
-            return json.load(r).get("status") == "ok"
+        open_url = urllib.request.urlopen
+        if settings.desktop_home:
+            open_url = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+        with open_url(f"http://{BIND_HOST}:{port}/api/health", timeout=2) as r:
+            health = json.load(r)
+            return health.get("status") == "ok" and (
+                not settings.desktop_home or health.get("app") == "montage-board"
+            )
     except Exception:
         return False
 
 
-async def _serve_all(servers: list[_Server]) -> None:
+async def _serve_all(servers: list[_Server], stop_requested: Callable[[], bool] | None = None,
+                     open_url: str | None = None) -> None:
     def stop(*_args) -> None:
         hub.close_all()  # открытые вкладки держат поток событий — закрыть, чтобы не ждать их
         for server in servers:
@@ -61,13 +69,31 @@ async def _serve_all(servers: list[_Server]) -> None:
     if hasattr(signal, "SIGBREAK"):  # Ctrl+Break и закрытие окна консоли в Windows
         signal.signal(signal.SIGBREAK, stop)
 
-    await asyncio.gather(*(server.serve() for server in servers))
+    async def monitor() -> None:
+        pending_url = open_url
+        while True:
+            if stop_requested and stop_requested():
+                stop()
+                return
+            if pending_url and servers[0].started:
+                await asyncio.to_thread(webbrowser.open, pending_url)
+                pending_url = None
+            await asyncio.sleep(0.2)
+
+    task = asyncio.create_task(monitor()) if stop_requested or open_url else None
+    try:
+        await asyncio.gather(*(server.serve() for server in servers))
+    finally:
+        if task:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
 
-def main() -> int:
+def main(argv: list[str] | None = None, *, stop_requested: Callable[[], bool] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Montage Board")
     parser.add_argument("--open", action="store_true", help="открыть браузер после запуска")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     url = f"http://localhost:{settings.local_port}/"
 
@@ -103,10 +129,9 @@ def main() -> int:
         print(f"Порт для Cloudflare Tunnel: {BIND_HOST}:{settings.tunnel_port}")
     print("Остановить: Ctrl+C")
 
-    if args.open:
+    if args.open and not settings.desktop_home:
         threading.Timer(1.5, webbrowser.open, args=(url,)).start()
-
-    asyncio.run(_serve_all(servers))
+    asyncio.run(_serve_all(servers, stop_requested, url if args.open and settings.desktop_home else None))
     return 0
 
 

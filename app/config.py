@@ -11,7 +11,8 @@ from dotenv import load_dotenv
 
 APP_DIR = Path(__file__).resolve().parent.parent
 # MB_ENV_FILE нужен только тестам: они работают со своим .env и своей папкой.
-ENV_FILE = Path(os.getenv("MB_ENV_FILE") or APP_DIR / ".env")
+DESKTOP_HOME = Path(os.environ["APPDATA"]) / "Montage Board" if os.getenv("MB_DESKTOP") == "1" else None
+ENV_FILE = DESKTOP_HOME / ".env" if DESKTOP_HOME else Path(os.getenv("MB_ENV_FILE") or APP_DIR / ".env")
 load_dotenv(ENV_FILE)
 
 # Сервис слушает только этот компьютер. Из локальной сети его не видно,
@@ -86,10 +87,20 @@ class Settings:
     llm_vision: bool = False  # on — модель видит картинки: этапам last и video передаётся первый кадр
     llm_thinking: bool = True  # off — модель отвечает без скрытых рассуждений (дешевле и быстрее)
     llm_timeout: int = 180
+    desktop_home: Path | None = None
+
+    @property
+    def projects_root(self) -> Path:
+        if self.desktop_home:
+            from .desktop_profile import load
+
+            profile = load(self.desktop_home)
+            return Path(profile["projects"]) if profile else self.desktop_home / "Projects"
+        return self.montage_root
 
     @property
     def data_dir(self) -> Path:
-        return self.montage_root / "_data"
+        return self.desktop_home / "data" if self.desktop_home else self.montage_root / "_data"
 
     @property
     def thumbs_dir(self) -> Path:
@@ -97,7 +108,7 @@ class Settings:
 
     @property
     def backup_dir(self) -> Path:
-        return self.montage_root / "_backup"
+        return self.desktop_home / "backups" if self.desktop_home else self.montage_root / "_backup"
 
     @property
     def db_path(self) -> Path:
@@ -111,7 +122,7 @@ class Settings:
             montage_root=Path(os.getenv("MONTAGE_ROOT") or APP_DIR.parent).resolve(),
             env_file=ENV_FILE,
             local_port=int(os.getenv("LOCAL_PORT", "8765")),
-            tunnel_port=_optional_int(os.getenv("TUNNEL_PORT")),
+            tunnel_port=None if DESKTOP_HOME else _optional_int(os.getenv("TUNNEL_PORT")),
             disk_warn_gb=float(os.getenv("DISK_WARN_GB", "2")),
             human_name=(os.getenv("HUMAN_NAME") or "Владелец").strip(),
             claim_minutes=int(os.getenv("CLAIM_MINUTES", "30")),
@@ -119,7 +130,7 @@ class Settings:
             approved_mode=mode if mode in ("hardlink", "copy") else "hardlink",
             ffmpeg=ffmpeg,
             ffprobe=_find_tool(os.getenv("FFPROBE"), "ffprobe", sibling_of=ffmpeg),
-            local_human=_flag(os.getenv("LOCAL_HUMAN"), default=True),
+            local_human=True if DESKTOP_HOME else _flag(os.getenv("LOCAL_HUMAN"), default=True),
             access_team_domain=(os.getenv("ACCESS_TEAM_DOMAIN") or "").strip().lower()
                 .removeprefix("https://").rstrip("/"),
             access_aud=(os.getenv("ACCESS_AUD") or "").strip(),
@@ -130,6 +141,7 @@ class Settings:
             llm_vision=_flag(os.getenv("LLM_VISION"), default=False),
             llm_thinking=_flag(os.getenv("LLM_THINKING"), default=True),
             llm_timeout=int(os.getenv("LLM_TIMEOUT", "180")),
+            desktop_home=DESKTOP_HOME,
         )
 
 

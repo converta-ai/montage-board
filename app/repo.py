@@ -36,7 +36,7 @@ def get_project(conn: sqlite3.Connection, project_id: int) -> sqlite3.Row:
 
 
 def project_dir(project: sqlite3.Row) -> Path:
-    return settings.montage_root / project["folder"]
+    return settings.projects_root / project["folder"]
 
 
 # ── Шоты ──────────────────────────────────────────────────────

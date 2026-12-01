@@ -45,3 +45,7 @@ __pycache__/
 .pytest_cache/
 .vscode/
 .idea/
+
+# Local Windows packaging output
+/build/windows/
+/artifacts/windows/

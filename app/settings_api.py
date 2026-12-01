@@ -64,8 +64,9 @@ def create_agent(body: AgentCreate, actor: Actor = Depends(get_actor), conn=Depe
             raise ApiError(400, "invalid_agent_name", str(exc)) from None
         name = body.name.strip().lower()
         journal.log(conn, actor, "agent_key_create", project_id=None, field=name, new={"role": body.role})
+    storage = "защищён Windows" if agent_keys.protected_file else "записан в .env"
     return {"name": name, "key": key, "role": body.role,
-            "note": "Ключ показывается один раз. Он записан в .env; отозвать — в настройках."}
+            "note": f"Ключ показывается один раз. Он {storage}. Отозвать его можно в настройках."}
 
 
 @router.patch("/api/settings/agents/{name}", summary="Изменить уровень доступа агента")

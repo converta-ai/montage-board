@@ -134,6 +134,7 @@ MB.createApp({
 
       <section v-if="ai" class="panel">
         <h2>Провайдеры ИИ</h2>
+        <a v-if="info?.desktop_setup" class="btn btn--primary" href="/setup">Подключить провайдера</a>
         <form @submit.prevent="saveAI">
           <div class="row wrap" style="margin: 12px 0">
             <label for="ai-mode">Режим</label>
@@ -181,8 +182,10 @@ MB.createApp({
         <h2>Ключи агентов</h2>
         <p class="dim" style="margin-top: 0">
           Каждому агенту — свой ключ: он передаёт его в заголовке <code>X-API-Key</code>, а имя агента
-          попадает в журнал как автор изменений. Ключи хранятся в файле <code>.env</code>;
-          отозванный ключ перестаёт работать сразу.
+          попадает в журнал как автор изменений.
+          <span v-if="info?.desktop_setup != null">Ключи защищены Windows DPAPI.</span>
+          <span v-else>Ключи хранятся в файле <code>.env</code>.</span>
+          Отозванный ключ перестаёт работать сразу.
         </p>
 
         <div v-if="newKey" class="keybox" style="margin: 14px 0">

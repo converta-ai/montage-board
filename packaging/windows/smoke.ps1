@@ -1,0 +1,216 @@
+param(
+    [Parameter(Mandatory = $true)] [string] $Setup,
+    [string] $PreviousSetup,
+    [Parameter(Mandatory = $true)] [string] $Results
+)
+$ErrorActionPreference = 'Stop'
+$Setup = (Resolve-Path -LiteralPath $Setup).Path
+if ($PreviousSetup) { $PreviousSetup = (Resolve-Path -LiteralPath $PreviousSetup).Path }
+
+$expected = ((Get-Content -LiteralPath "$Setup.sha256" -Raw).Trim() -split '\s+')[0]
+$actual = (Get-FileHash -LiteralPath $Setup -Algorithm SHA256).Hash
+if ($expected -notmatch '^[a-fA-F0-9]{64}$' -or $actual -ne $expected) { throw 'Installer SHA-256 mismatch.' }
+
+$installed = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{366D3DDC-D314-491B-91A2-0D47F57B39D8}_is1'
+if (Test-Path $installed) { throw 'Use this smoke test in a clean Windows profile.' }
+$startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Montage Board.lnk'
+$desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Montage Board.lnk'
+$startMenu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Montage Board\Montage Board.lnk'
+if ((Test-Path $startup) -or (Test-Path $desktop) -or (Test-Path $startMenu)) {
+    throw 'Existing Montage Board shortcuts found. Use a clean Windows profile.'
+}
+
+New-Item $Results -ItemType Directory -Force | Out-Null
+$Results = (Resolve-Path -LiteralPath $Results).Path
+$work = Join-Path $env:TEMP ("MontageBoardSmoke-" + [guid]::NewGuid().ToString('N'))
+$program = Join-Path $work 'Installed program'
+$projects = Join-Path $work ('Projects ' + [char]0x0416)
+$sourceAppData = $env:APPDATA
+$sourceLocalPort = $env:LOCAL_PORT
+$env:APPDATA = Join-Path $work 'Roaming'
+$env:LOCAL_PORT = '18765'
+$profilePath = Join-Path $env:APPDATA 'Montage Board'
+$exe = Join-Path $program 'MontageBoard.exe'
+$url = 'http://127.0.0.1:18765'
+$providerPort = 18768
+$session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+$mock = $null
+$status = 'FAIL'
+
+function Run-Installer($Path, $Tasks, $Phase) {
+    $log = Join-Path $Results "$Phase.log"
+    $argument = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
+                  ('/DIR="' + $program + '"'), ("/TASKS=" + $Tasks), ('/LOG="' + $log + '"'))
+    $process = Start-Process -FilePath $Path -ArgumentList $argument -Wait -PassThru
+    if ($process.ExitCode -ne 0) { throw "$Phase exited with $($process.ExitCode)." }
+}
+
+function Invoke-Board($Path, $Method = 'GET', $Body = $null, $Headers = @{}) {
+    $baseHeaders = @{'X-Requested-With' = 'montage-board'}
+    foreach ($name in $Headers.Keys) { $baseHeaders[$name] = $Headers[$name] }
+    $options = @{Uri = "$url$Path"; Method = $Method; Headers = $baseHeaders;
+                 WebSession = $session; TimeoutSec = 5; UseBasicParsing = $true}
+    if ($null -ne $Body) {
+        $json = ConvertTo-Json -InputObject $Body -Depth 12 -Compress
+        $options.Body = [Text.Encoding]::UTF8.GetBytes($json)
+        $options.ContentType = 'application/json; charset=utf-8'
+    }
+    Invoke-WebRequest @options
+}
+
+function Start-Board {
+    Start-Process -FilePath $exe -ArgumentList '--background' | Out-Null
+    $until = [DateTime]::UtcNow.AddSeconds(35)
+    do {
+        try {
+            $health = (Invoke-Board '/api/health').Content | ConvertFrom-Json
+            if ($health.status -eq 'ok' -and $health.app -eq 'montage-board') { return }
+        } catch { Start-Sleep -Milliseconds 250 }
+    } while ([DateTime]::UtcNow -lt $until)
+    throw 'Installed Montage Board did not start.'
+}
+
+function Expect-Forbidden($Path, $Method, $Headers) {
+    try {
+        Invoke-Board $Path $Method $null $Headers | Out-Null
+    } catch {
+        if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 403) { return }
+        throw
+    }
+    throw "Cross-site $Method $Path was not blocked."
+}
+
+try {
+    foreach ($port in ([int]$env:LOCAL_PORT), $providerPort) {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
+        try { $listener.Start() } finally { $listener.Stop() }
+    }
+
+    $mock = Start-Job -ArgumentList $providerPort -ScriptBlock {
+        param($Port)
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port)
+        $listener.Start()
+        try {
+            while ($true) {
+                $sock = $listener.AcceptTcpClient()
+                try {
+                    $sock.ReceiveTimeout = 4000
+                    $stream = $sock.GetStream()
+                    $reader = [IO.StreamReader]::new($stream)
+                    $line = $reader.ReadLine()
+                    $authorized = $false
+                    while ($header = $reader.ReadLine()) {
+                        if ($header -eq 'Authorization: Bearer sandbox-provider-secret') { $authorized = $true }
+                    }
+                    $body = '{"data":[{"id":"sandbox-text"},{"id":"sandbox-image"}]}'
+                    $status = '200 OK'
+                    if ($line -notmatch '^GET /v1/models HTTP/' -or -not $authorized) {
+                        $body = '{"error":{"message":"Unexpected request"}}'
+                        $status = '400 Bad Request'
+                    }
+                    $crlf = [string][char]13 + [char]10
+                    $lines = @("HTTP/1.1 $status", "Content-Length: $($body.Length)",
+                               'Content-Type: application/json', 'Connection: close', '', $body)
+                    $bytes = [Text.Encoding]::ASCII.GetBytes(($lines -join $crlf))
+                    $stream.Write($bytes, 0, $bytes.Length)
+                } finally { $sock.Dispose() }
+            }
+        } finally { $listener.Stop() }
+    }
+    $mockReady = $false
+    for ($i = 0; $i -lt 30; $i++) {
+        try {
+            $probe = Invoke-WebRequest "http://127.0.0.1:$providerPort/v1/models" -UseBasicParsing -TimeoutSec 1 -Headers @{
+                Authorization = 'Bearer sandbox-provider-secret'
+            }
+            $mockReady = $probe.StatusCode -eq 200
+            if ($mockReady) { break }
+        } catch { Start-Sleep -Milliseconds 200 }
+    }
+    if (-not $mockReady) { throw 'Local provider stub could not start.' }
+
+    $first = if ($PreviousSetup) { $PreviousSetup } else { $Setup }
+    Run-Installer $first '' '01-install'
+    if (!(Test-Path $startMenu) -or (Test-Path $startup)) { throw 'Unexpected first-install shortcuts.' }
+    Start-Board
+    $sockets = @(Get-NetTCPConnection -LocalPort ([int]$env:LOCAL_PORT) -State Listen)
+    if (!$sockets.Count -or @($sockets | Where-Object { $_.LocalAddress -ne '127.0.0.1' }).Count) {
+        throw 'Desktop server is not restricted to IPv4 loopback.'
+    }
+    $wizard = Invoke-Board '/'
+    if ($wizard.BaseResponse.ResponseUri.AbsolutePath -ne '/setup') { throw 'First run did not open the setup wizard.' }
+    Invoke-Board '/static/js/setup.js' | Out-Null
+    Expect-Forbidden '/api/projects' 'GET' @{Origin = 'https://foreign.invalid'}
+    Expect-Forbidden '/api/setup' 'POST' @{'Sec-Fetch-Site' = 'same-site'}
+
+    $provider = @{url = "http://127.0.0.1:$providerPort/v1"; key = 'sandbox-provider-secret'}
+    $check = (Invoke-Board '/api/setup/check' 'POST' $provider).Content | ConvertFrom-Json
+    if (!$check.reachable -or 'sandbox-text' -notin $check.models) { throw 'Provider check did not list models.' }
+    Invoke-Board '/api/setup' 'POST' @{
+        projects = $projects; provider = $provider; mode = 'advanced';
+        models = @{prompt = 'sandbox-text'; image = 'sandbox-image'}
+    } | Out-Null
+    $project = (Invoke-Board '/api/projects' 'POST' @{
+        name = 'Windows installer smoke test'; folder = 'Example'
+    }).Content | ConvertFrom-Json
+    Invoke-Board "/api/projects/$($project.id)/shots" 'POST' @{shots = @(@{code = 'T01'; prompt_first = 'Test prompt'})} | Out-Null
+    $agent = (Invoke-Board '/api/settings/agents' 'POST' @{name = 'windows-smoke'; role = 'read'}).Content | ConvertFrom-Json
+    $markers = @($provider.key, $agent.key)
+    foreach ($secretFile in @('session.dpapi', 'setup.dpapi', 'agents.dpapi')) {
+        if (!(Test-Path (Join-Path $profilePath $secretFile))) { throw "Missing $secretFile." }
+    }
+    foreach ($file in (Get-ChildItem -LiteralPath $profilePath -Recurse -File)) {
+        $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        $stream = [IO.File]::Open($file.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+        $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8)
+        try { $contents = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        foreach ($marker in $markers) {
+            if ($contents.Contains($marker)) { throw "Plaintext secret found in $($file.Name)." }
+        }
+    }
+
+    # The first version is running when the updater starts.
+    Run-Installer $Setup 'autostart,desktopicon' '02-upgrade'
+    if (!(Test-Path $startup) -or !(Test-Path $desktop)) { throw 'Selected shortcuts are missing after upgrade.' }
+    $shell = New-Object -ComObject WScript.Shell
+    if ($shell.CreateShortcut($startup).Arguments -ne '--background') { throw 'Autostart would open the browser.' }
+    Start-Board
+    $setupInfo = (Invoke-Board '/api/setup').Content | ConvertFrom-Json
+    if (!$setupInfo.complete -or !$setupInfo.provider_configured -or $setupInfo.projects -ne $projects) {
+        throw 'Desktop settings did not survive upgrade.'
+    }
+    $routing = (Invoke-Board '/api/settings/ai').Content | ConvertFrom-Json
+    if ($routing.active.prompt.model -ne 'sandbox-text' -or $routing.active.image.model -ne 'sandbox-image') {
+        throw 'Model routes did not survive upgrade.'
+    }
+    $after = (Invoke-Board "/api/projects/$($project.id)/shots").Content | ConvertFrom-Json
+    if (@($after.items).Count -ne 1 -or $after.items[0].code -ne 'T01') { throw 'Project data did not survive upgrade.' }
+    $identity = (Invoke-Board '/api/whoami' 'GET' $null @{'X-API-Key' = $agent.key}).Content | ConvertFrom-Json
+    if ($identity.role -ne 'read') { throw 'DPAPI agent key did not survive upgrade.' }
+    $providerCheck = (Invoke-Board '/api/settings/ai/providers/desktop/check' 'POST').Content | ConvertFrom-Json
+    if (!$providerCheck.reachable) { throw 'DPAPI provider key did not survive upgrade.' }
+
+    Run-Installer $Setup '' '03-disable-autostart'
+    if (Test-Path $startup) { throw 'Autostart shortcut remained after deselecting it.' }
+    $uninstaller = Get-ChildItem -LiteralPath $program -Filter 'unins*.exe' | Select-Object -First 1
+    $uninstall = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+    if ($uninstall.ExitCode -ne 0 -or (Test-Path $exe) -or (Test-Path $startMenu)) { throw 'Uninstall failed.' }
+    if (!(Test-Path (Join-Path $profilePath 'data\montage.db')) -or !(Test-Path (Join-Path $projects 'Example'))) {
+        throw 'Uninstall removed the data or projects.'
+    }
+    $status = 'PASS'
+} catch {
+    $_ | Out-String | Set-Content -LiteralPath (Join-Path $Results 'error.txt') -Encoding UTF8
+    throw
+} finally {
+    if (Test-Path $exe) {
+        Start-Process -FilePath $exe -ArgumentList '--stop' -Wait | Out-Null
+    }
+    if ($mock) { Remove-Job -Job $mock -Force }
+    $env:APPDATA = $sourceAppData
+    $env:LOCAL_PORT = $sourceLocalPort
+    $logPath = Join-Path $profilePath 'logs\montage.log'
+    if (Test-Path $logPath) { Copy-Item $logPath (Join-Path $Results 'montage.log') -Force }
+    ("$status " + [DateTime]::UtcNow.ToString('o')) |
+        Set-Content -LiteralPath (Join-Path $Results 'result.txt') -Encoding ascii
+}

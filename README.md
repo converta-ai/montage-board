@@ -42,6 +42,26 @@ Stack: Python 3.12, FastAPI, SQLite, Vue 3 without a build step (vendored, works
 
 ## Quick start
 
+### Windows installer
+
+Download `MontageBoard-Setup-x64.exe` and `MontageBoard-Setup-x64.exe.sha256` from the same
+[Releases](../../releases) page. The installer bundles Python; Docker is not needed. Check the
+checksum in PowerShell from your downloads folder:
+
+```powershell
+$expected = ((Get-Content .\MontageBoard-Setup-x64.exe.sha256 -Raw).Trim() -split '\s+')[0]
+$actual = (Get-FileHash .\MontageBoard-Setup-x64.exe -Algorithm SHA256).Hash
+if ($actual -ne $expected) { throw 'SHA-256 mismatch' }
+```
+
+The installer is unsigned: if the checksum matches and SmartScreen says "Unknown publisher",
+choose **More info → Run anyway**. The "Montage Board" shortcut opens the board in the browser;
+on first run pick the projects folder and set up an AI provider (or later). Data, settings and keys
+live in `%APPDATA%\Montage Board`; keys are protected with DPAPI for the current user and survive
+upgrades (install the new version over the old one) and uninstalling. For thumbnails add FFmpeg and
+FFprobe to `PATH` or point the local config at them. An automated install/upgrade/uninstall check
+for Windows Sandbox is in [packaging/windows/SANDBOX.md](packaging/windows/SANDBOX.md).
+
 ### Linux / macOS
 
 ```bash
@@ -51,7 +71,7 @@ cp .env.example .env              # set MONTAGE_ROOT to the folder above _app, e
 .venv/bin/python run.py --open    # http://localhost:8765
 ```
 
-### Windows
+### Windows from source
 
 ```bat
 git clone https://github.com/<you>/montage-board.git D:\Montage\_app

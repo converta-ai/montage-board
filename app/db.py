@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Iterator
 
@@ -450,11 +450,27 @@ def init() -> None:
         settings.data_dir.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(settings.db_path, isolation_level=None)
         try:
+            if settings.desktop_home:
+                _backup_desktop_schema(conn)
             conn.execute("PRAGMA journal_mode = WAL")
             apply_schema(conn)
         finally:
             conn.close()
         _initialized = True
+
+
+def _backup_desktop_schema(conn: sqlite3.Connection) -> None:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        raise RuntimeError("This database belongs to a newer version of Montage Board.")
+    if not 0 < version < SCHEMA_VERSION:
+        return
+    settings.backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    with closing(sqlite3.connect(settings.backup_dir / f"montage-v{version}-{stamp}.db")) as target:
+        conn.backup(target)
+        if target.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise RuntimeError("Could not verify the pre-update database backup.")
 
 
 def apply_schema(conn: sqlite3.Connection) -> None:

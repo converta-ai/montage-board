@@ -39,6 +39,8 @@ WRITES = {
     ("POST", "/p/{project_id}/shot-status"): HUMAN,
     ("POST", "/p/{project_id}/clear-shots"): HUMAN,
     ("POST", "/api/shots/{shot_id}/prompts/rewrite"): HUMAN,
+    ("POST", "/api/setup"): HUMAN,
+    ("POST", "/api/setup/check"): HUMAN,
     ("PATCH", "/api/settings/ai"): HUMAN,
     ("POST", "/api/settings/ai/providers/{provider_id}/check"): HUMAN,
     ("POST", "/api/settings/agents"): HUMAN,
@@ -53,7 +55,7 @@ SCOPED_ONLY = {("POST", "/api/shots/{shot_id}/regenerations")}
 
 def required(method: str, path: str) -> str:
     if method in ("GET", "HEAD"):
-        return HUMAN if path.startswith("/api/settings/") else "read"
+        return HUMAN if path == "/api/setup" or path.startswith("/api/settings/") else "read"
     return WRITES.get((method, path), HUMAN)
 
 

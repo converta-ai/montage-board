@@ -1101,3 +1101,7 @@ textarea.input--cell { height: auto; min-height: 44px; min-width: 150px; padding
 .generation-transcript p { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .agent-audit-list { overflow-x: auto; }
+
+.setup-form { display: grid; gap: 14px; }
+.setup-form label:not(.row) { display: grid; gap: 6px; }
+.setup-form fieldset { border: 1px solid var(--line); border-radius: 6px; }

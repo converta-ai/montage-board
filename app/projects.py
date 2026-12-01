@@ -201,9 +201,9 @@ def project_out(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
 
 def _resolve_folder(raw_folder: str | None, name: str) -> tuple[str, Path, bool]:
     folder = normalize_folder(raw_folder) if raw_folder else folder_from_name(name)
-    path = settings.montage_root / folder
+    path = settings.projects_root / folder
     if path.exists() and not path.is_dir():
-        raise ApiError(409, "folder_is_file", f"«{folder}» в {settings.montage_root} — это файл, а не папка.",
+        raise ApiError(409, "folder_is_file", f"«{folder}» в {settings.projects_root} — это файл, а не папка.",
                        "Выберите другое имя папки.")
     return folder, path, path.is_dir()
 

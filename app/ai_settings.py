@@ -15,7 +15,7 @@ from dotenv import dotenv_values
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import db, journal
+from . import db, desktop_profile, journal
 from .ai_providers import PROCESSES, Connection, ProviderError, adapters
 from .auth import Actor, get_actor, require_human
 from .config import APP_DIR, Settings, settings
@@ -78,8 +78,20 @@ def prompt_default_model() -> str:
     return model.strip()
 
 
+def valid_model(name: str) -> bool:
+    return re.fullmatch(MODEL_PATTERN, name) is not None
+
+
 def catalog(config: Settings | None = None, routing: Routing | None = None) -> dict[str, Provider]:
     config = config or settings
+    if config.desktop_home:
+        data = desktop_profile.load(config.desktop_home).get("provider")
+        if not data:
+            return {}
+        return {desktop_profile.PROVIDER_ID: Provider(
+            "openai_compatible", data["url"], data["key"], config.llm_timeout,
+            {model: frozenset(processes) for model, processes in data["models"].items()},
+        )}
     gateway_models = {model: frozenset({"prompt"}) for model in (config.llm_model, prompt_default_model()) if model}
     if routing:
         for choice in (routing.default, routing.routes.get("prompt")):
@@ -100,7 +112,7 @@ def catalog(config: Settings | None = None, routing: Routing | None = None) -> d
                 raise ValueError
             models = {}
             for model, processes in item["models"].items():
-                if not re.fullmatch(MODEL_PATTERN, model) or not isinstance(processes, list):
+                if not valid_model(model) or not isinstance(processes, list):
                     raise ValueError
                 capabilities = frozenset(processes)
                 if not capabilities or not capabilities <= supported or not capabilities <= PROCESSES.keys():

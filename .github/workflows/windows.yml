@@ -1,0 +1,93 @@
+name: Windows installer
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            packaging/windows/requirements.txt
+      - name: Install build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements.txt -r packaging/windows/requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          $inno = Join-Path $env:RUNNER_TEMP 'inno-6.7.4'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+          $expected = 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c'
+          if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Inno Setup SHA-256 mismatch.'
+          }
+          $process = Start-Process -FilePath $setup -ArgumentList ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="' + $inno + '"') -Wait -PassThru
+          if ($process.ExitCode -ne 0) { exit $process.ExitCode }
+          $inno >> $env:GITHUB_PATH
+      - name: Test application
+        run: python -m pytest
+      - name: Build installer
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -notmatch '^v(\d+\.\d+\.\d+)$') { throw 'Use a vX.Y.Z tag.' }
+            $version = $Matches[1]
+            $appVersion = (python -c 'from app import __version__; print(__version__)').Trim()
+            if ($version -ne $appVersion) { throw 'The release tag must match the app version.' }
+            ./packaging/windows/build.ps1 -Version $version -IncludeUpgradeFixture
+          } else {
+            ./packaging/windows/build.ps1 -IncludeUpgradeFixture
+          }
+      - name: Install, configure, upgrade and uninstall
+        shell: powershell
+        run: |
+          ./packaging/windows/smoke.ps1 -Setup artifacts/windows/MontageBoard-Setup-x64.exe -PreviousSetup artifacts/windows/MontageBoard-Previous-x64.exe -Results artifacts/windows/smoke
+      - name: Upload Windows test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-smoke-logs
+          path: artifacts/windows/smoke/
+          if-no-files-found: ignore
+      - name: Upload the tested installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          if-no-files-found: error
+          path: |
+            artifacts/windows/MontageBoard-Setup-x64.exe
+            artifacts/windows/MontageBoard-Setup-x64.exe.sha256
+
+  release:
+    if: github.repository == 'converta-ai/montage-board' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: release
+      - name: Publish installer and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          (cd release && sha256sum --check MontageBoard-Setup-x64.exe.sha256)
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            release/MontageBoard-Setup-x64.exe release/MontageBoard-Setup-x64.exe.sha256

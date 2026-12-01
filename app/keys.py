@@ -87,8 +87,9 @@ def mask(key: str) -> str:
 
 
 class AgentKeys:
-    def __init__(self, env_file: Path):
+    def __init__(self, env_file: Path, protected_file: Path | None = None):
         self.env_file = env_file
+        self.protected_file = protected_file
         self._lock = threading.Lock()
         self._stamp: tuple[int, int, int] | None = None
         self._keys: dict[str, str] = {}
@@ -96,22 +97,33 @@ class AgentKeys:
 
     def _reload(self) -> None:
         try:
-            status = self.env_file.stat()
+            status = (self.protected_file or self.env_file).stat()
             stamp = (status.st_ino, status.st_mtime_ns, status.st_size)
         except FileNotFoundError:
             stamp = None
         if stamp is not None and stamp == self._stamp:
             return
-        values = dotenv_values(self.env_file, interpolate=False) if stamp is not None else {}
+        if self.protected_file:
+            from . import desktop_secrets
+
+            values = desktop_secrets.read(self.protected_file)
+        else:
+            values = dotenv_values(self.env_file, interpolate=False) if stamp is not None else {}
         self._keys = parse_keys(values.get("AGENT_KEYS") or "")
         self._roles = parse_keys(values.get("AGENT_ROLES") or "")
         self._stamp = stamp
 
     def _write(self, keys: dict[str, str], roles: dict[str, str]) -> None:
-        set_env_values(self.env_file, {
+        values = {
             "AGENT_KEYS": ";".join(f"{n}:{k}" for n, k in keys.items()),
             "AGENT_ROLES": ";".join(f"{n}:{role}" for n, role in roles.items()),
-        })
+        }
+        if self.protected_file:
+            from . import desktop_secrets
+
+            desktop_secrets.write(self.protected_file, values)
+        else:
+            set_env_values(self.env_file, values)
         self._stamp = None
 
     def entries(self) -> dict[str, Credential]:
@@ -183,7 +195,7 @@ class AgentKeys:
             return True
 
 
-agent_keys = AgentKeys(settings.env_file)
+agent_keys = AgentKeys(settings.env_file, settings.desktop_home / "agents.dpapi" if settings.desktop_home else None)
 
 
 def _cli(argv: list[str]) -> int:

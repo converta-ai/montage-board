@@ -47,8 +47,14 @@ function Run-Installer($Path, $Tasks, $Phase) {
     if ($process.ExitCode -ne 0) { throw "$Phase exited with $($process.ExitCode)." }
 }
 
+# The board tab in a browser: session cookie, the service header, and its own Origin on
+# state-changing requests (browsers do not send Origin on same-origin GET).
+# Windows PowerShell keeps -Headers inside -WebSession and resends them on every later
+# request, so the session headers are cleared first: one probe must not leak into the next.
 function Invoke-Board($Path, $Method = 'GET', $Body = $null, $Headers = @{}) {
+    $session.Headers.Clear()
     $baseHeaders = @{'X-Requested-With' = 'montage-board'}
+    if ($Method -ne 'GET' -and $Method -ne 'HEAD') { $baseHeaders['Origin'] = $url }
     foreach ($name in $Headers.Keys) { $baseHeaders[$name] = $Headers[$name] }
     $options = @{Uri = "$url$Path"; Method = $Method; Headers = $baseHeaders;
                  WebSession = $session; TimeoutSec = 5; UseBasicParsing = $true}
@@ -77,9 +83,24 @@ function Start-Board {
     throw 'Installed Montage Board did not start.'
 }
 
+# An agent or a script: API key only, no cookie and no browser headers.
+function Invoke-AgentJson($Path, $Key, $Headers = @{}) {
+    $all = @{Authorization = "Bearer $Key"}
+    foreach ($name in $Headers.Keys) { $all[$name] = $Headers[$name] }
+    $response = Invoke-WebRequest -Uri "$url$Path" -Headers $all -TimeoutSec 5 -UseBasicParsing
+    [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()) | ConvertFrom-Json
+}
+
+# A request the board must refuse, sent with exactly the given headers through a throwaway
+# session that shares only the cookies of the board tab.
 function Expect-Forbidden($Path, $Method, $Headers) {
+    $probe = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+    $probe.Cookies = $session.Cookies
+    $options = @{Uri = "$url$Path"; Method = $Method; Headers = $Headers; WebSession = $probe;
+                 TimeoutSec = 5; UseBasicParsing = $true}
+    if ($Method -ne 'GET') { $options.Body = [byte[]]@(123, 125); $options.ContentType = 'application/json' }
     try {
-        Invoke-Board $Path $Method $null $Headers | Out-Null
+        Invoke-WebRequest @options | Out-Null
     } catch {
         if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 403) { return }
         throw
@@ -148,7 +169,9 @@ try {
     if ($wizard.BaseResponse.ResponseUri.AbsolutePath -ne '/setup') { throw 'First run did not open the setup wizard.' }
     Invoke-Board '/static/js/setup.js' | Out-Null
     Expect-Forbidden '/api/projects' 'GET' @{Origin = 'https://foreign.invalid'}
-    Expect-Forbidden '/api/setup' 'POST' @{'Sec-Fetch-Site' = 'same-site'}
+    Expect-Forbidden '/api/setup' 'POST' @{'Sec-Fetch-Site' = 'same-site'; 'X-Requested-With' = 'montage-board'}
+    # Cookie of the board tab, but no Origin: not the board tab.
+    Expect-Forbidden '/api/setup/check' 'POST' @{'X-Requested-With' = 'montage-board'}
 
     $provider = @{url = "http://127.0.0.1:$providerPort/v1"; key = 'sandbox-provider-secret'}
     $check = Invoke-BoardJson '/api/setup/check' 'POST' $provider
@@ -199,8 +222,11 @@ try {
     }
     $after = Invoke-BoardJson "/api/projects/$($project.id)/shots"
     if (@($after.items).Count -ne 1 -or $after.items[0].code -ne 'T01') { throw 'Project data did not survive upgrade.' }
-    $identity = Invoke-BoardJson '/api/whoami' 'GET' $null @{'X-API-Key' = $agent.key}
+    $identity = Invoke-AgentJson '/api/whoami' $agent.key
     if ($identity.role -ne 'read') { throw 'DPAPI agent key did not survive upgrade.' }
+    # Agents and scripts authenticate by key, so a foreign Origin must not stop them.
+    $foreign = Invoke-AgentJson '/api/whoami' $agent.key @{Origin = 'https://foreign.invalid'}
+    if ($foreign.kind -ne 'agent') { throw 'Agent request with a key was blocked by the Origin check.' }
     $providerCheck = Invoke-BoardJson '/api/settings/ai/providers/desktop/check' 'POST'
     if (!$providerCheck.reachable) { throw 'DPAPI provider key did not survive upgrade.' }
 

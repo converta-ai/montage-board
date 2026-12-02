@@ -4,6 +4,7 @@ from contextlib import closing
 from dataclasses import replace
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app import ai_settings, db, desktop_profile, desktop_secrets, desktop_setup, main
 from app.ai_providers import adapters
@@ -45,6 +46,8 @@ def test_desktop_setup_and_cross_site_protection(human, desktop, tmp_path, monke
         assert human.get("/api/projects", headers=headers).status_code == 403
         assert human.post("/api/setup/check", json={}, headers=headers).status_code == 403
     assert human.get("/api/projects", headers={"Origin": "http://localhost:8765"}).status_code == 200
+    # Дальше клиент ведёт себя как вкладка браузера: изменяющие запросы несут свой Origin.
+    human.headers["Origin"] = "http://localhost:8765"
     assert human.post("/api/projects", json={"name": "Too early"}).status_code == 409
     assert human.post("/api/setup", json={"projects": str(desktop.desktop_home)}).status_code == 422
 
@@ -75,6 +78,7 @@ def test_desktop_setup_and_cross_site_protection(human, desktop, tmp_path, monke
 
 
 def test_setup_can_defer_provider_without_changing_projects(human, desktop, tmp_path):
+    human.headers["Origin"] = "http://localhost:8765"
     projects = tmp_path / "My projects"
     assert human.post("/api/setup", json={"projects": str(projects)}).status_code == 200
     assert human.get("/api/setup").json()["complete"]
@@ -122,3 +126,33 @@ def test_real_windows_dpapi(tmp_path):
     desktop_secrets.write(file, {"key": secret})
     assert secret.encode() not in file.read_bytes()
     assert desktop_secrets.read(file) == {"key": secret}
+
+
+def test_cookie_requests_need_the_tab_origin(human, desktop):
+    """Браузер: изменяющий запрос по cookie без Origin или с чужим Origin — отказ;
+    GET своей вкладки (браузер не ставит на него Origin) и запрос с её Origin — проходят."""
+    no_origin = human.post("/api/setup/check", json={})
+    assert no_origin.status_code == 403 and no_origin.json()["error"]["code"] == "cross_site_request"
+    assert human.post("/api/setup/check", json={}, headers={"Origin": "https://foreign.test"}).status_code == 403
+    assert human.get("/api/setup").status_code == 200
+    own = human.post("/api/setup/check", json={}, headers={"Origin": "http://localhost:8765"})
+    assert own.status_code != 403
+
+
+@pytest.mark.parametrize("scheme", ["bearer", "x-api-key"])
+def test_agent_token_requests_skip_the_browser_origin_check(agent, desktop, scheme):
+    """Агенты и скрипты: запрос с ключом проходит при любом Origin и без него —
+    он не опирается на cookie, а чужая страница ключа не знает."""
+    key = agent.headers["X-API-Key"]
+    headers = {"Authorization": f"Bearer {key}"} if scheme == "bearer" else {"X-API-Key": key}
+    with TestClient(main.app, base_url="http://localhost:8765") as client:
+        for extra in ({}, {"Origin": "https://foreign.test"}, {"Sec-Fetch-Site": "cross-site"},
+                      {"Referer": "http://localhost:9000/foreign"}):
+            r = client.get("/api/whoami", headers={**headers, **extra})
+            assert r.status_code == 200, (extra, r.text)
+            assert r.json()["kind"] == "agent"
+        # Неверный ключ с чужим Origin не откатывается к cookie: 401, а не доступ.
+        client.get("/")
+        bad = client.get("/api/whoami", headers={"Authorization": "Bearer wrong-key",
+                                                 "Origin": "https://foreign.test"})
+        assert bad.status_code == 401

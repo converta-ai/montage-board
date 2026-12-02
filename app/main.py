@@ -95,7 +95,23 @@ LOCAL_UI_CLOSED = TUNNEL_UI_CLOSED.replace(
 )
 
 
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
 def _desktop_cross_site(request: Request, host: str) -> bool:
+    """Защита вкладки на ПК от чужих сайтов (CSRF и чтение через DNS-подмену).
+
+    Отбиваем только то, что может прийти из браузера от чужого имени:
+      * браузерный запрос с чужим Origin, Referer или Sec-Fetch-Site;
+      * изменяющий запрос по cookie сессии без Origin — браузер всегда ставит Origin
+        на POST/PUT/PATCH/DELETE своей вкладки, отсутствие значит «не наша вкладка».
+    Запросы с ключом агента (Bearer или X-API-Key) не проверяются: они не опираются на
+    cookie, ключ чужой странице неизвестен, а такой заголовок браузер с чужого сайта без
+    CORS-разрешения не отправит. Неверный ключ дальше получит 401, к cookie он не откатится.
+    GET по cookie без Origin — норма: так браузер ходит из своей вкладки и открывает страницы.
+    """
+    if agent_token(request):
+        return False
     expected = f"http://{host}:{settings.local_port}"
     origin = request.headers.get("origin")
     if origin is not None and origin != expected:
@@ -109,7 +125,9 @@ def _desktop_cross_site(request: Request, host: str) -> bool:
         except ValueError:
             return True
     site = request.headers.get("sec-fetch-site")
-    return site in {"cross-site", "same-site"} and (is_api or request.method not in {"GET", "HEAD"})
+    if site in {"cross-site", "same-site"} and (is_api or request.method not in {"GET", "HEAD"}):
+        return True
+    return origin is None and request.method in UNSAFE_METHODS and SESSION_COOKIE in request.cookies
 
 
 

@@ -83,6 +83,17 @@ function Start-Board {
     throw 'Installed Montage Board did not start.'
 }
 
+# The board stores the projects folder resolved (Path.resolve), so it may differ from the
+# path given in text: on GitHub runners TEMP is the 8.3 short name C:\Users\RUNNER~1\...
+# Two paths name the same folder if a marker created through one is visible through the other.
+function Test-SameFolder($A, $B) {
+    if (-not $A -or -not $B -or -not (Test-Path -LiteralPath $A -PathType Container)) { return $false }
+    $name = 'same-folder-' + [guid]::NewGuid().ToString('N')
+    $marker = Join-Path $A $name
+    New-Item -ItemType File -Path $marker | Out-Null
+    try { return (Test-Path -LiteralPath (Join-Path $B $name)) } finally { Remove-Item -LiteralPath $marker -Force }
+}
+
 # An agent or a script: API key only, no cookie and no browser headers.
 function Invoke-AgentJson($Path, $Key, $Headers = @{}) {
     $all = @{Authorization = "Bearer $Key"}
@@ -213,8 +224,10 @@ try {
         throw 'The packaged interpreter did not enable UTF-8 mode.'
     }
     $setupInfo = Invoke-BoardJson '/api/setup'
-    if (!$setupInfo.complete -or !$setupInfo.provider_configured -or $setupInfo.projects -ne $projects) {
-        throw 'Desktop settings did not survive upgrade.'
+    if (!$setupInfo.complete) { throw 'Desktop settings did not survive upgrade: setup is not complete.' }
+    if (!$setupInfo.provider_configured) { throw 'Desktop settings did not survive upgrade: provider is missing.' }
+    if (-not (Test-SameFolder $projects $setupInfo.projects)) {
+        throw "Desktop settings did not survive upgrade: projects folder '$($setupInfo.projects)' is not '$projects'."
     }
     $routing = Invoke-BoardJson '/api/settings/ai'
     if ($routing.active.prompt.model -ne 'sandbox-text' -or $routing.active.image.model -ne 'sandbox-image') {

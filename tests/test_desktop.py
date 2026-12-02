@@ -156,3 +156,15 @@ def test_agent_token_requests_skip_the_browser_origin_check(agent, desktop, sche
         bad = client.get("/api/whoami", headers={"Authorization": "Bearer wrong-key",
                                                  "Origin": "https://foreign.test"})
         assert bad.status_code == 401
+
+
+def test_setup_stores_the_resolved_projects_folder(human, desktop, tmp_path):
+    """Папка проектов хранится канонической (resolve): путь через ссылку или короткое 8.3-имя
+    Windows превращается в настоящий. Клиент сравнивает папку, а не строку пути."""
+    real = tmp_path / "Проекты"
+    real.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    human.headers["Origin"] = "http://localhost:8765"
+    assert human.post("/api/setup", json={"projects": str(alias)}).status_code == 200
+    assert human.get("/api/setup").json()["projects"] == str(real.resolve())
